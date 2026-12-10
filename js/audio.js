@@ -1,6 +1,6 @@
 /**
  * Motor de Audio Procedural con Web Audio API.
- * Genera efectos de sonido agradables y ligeros sin depender de archivos MP3/WAV externos.
+ * Genera efectos de sonido claros y agradables sin depender de archivos externos.
  */
 (function () {
   class SoundManager {
@@ -9,9 +9,6 @@
       this.muted = localStorage.getItem('supermart_muted') === 'true';
     }
 
-    /**
-     * Inicializa o reanuda el AudioContext tras la primera interacción del usuario.
-     */
     init() {
       if (!this.ctx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -34,10 +31,7 @@
       return this.setMuted(!this.muted);
     }
 
-    /**
-     * Método auxiliar para sintetizar tonos cortos con envolvente suave.
-     */
-    _playTone({ freq = 440, endFreq = null, type = 'sine', duration = 0.12, gain = 0.15, delay = 0 }) {
+    _playTone({ freq = 440, endFreq = null, type = 'sine', duration = 0.12, gain = 0.14, delay = 0 }) {
       if (this.muted) return;
       this.init();
       if (!this.ctx) return;
@@ -63,112 +57,137 @@
       osc.stop(now + duration + 0.02);
     }
 
-    /**
-     * Sonido al recoger una caja (tono ascendente según altura de la pila).
-     */
     playPickup(stackCount = 1) {
       const pitchBoost = Math.min(stackCount, 24) * 14;
       this._playTone({
-        freq: 360 + pitchBoost,
-        endFreq: 520 + pitchBoost,
+        freq: 370 + pitchBoost,
+        endFreq: 540 + pitchBoost,
         type: 'triangle',
+        duration: 0.085,
+        gain: 0.12
+      });
+    }
+
+    playDeliver() {
+      this._playTone({
+        freq: 320,
+        endFreq: 210,
+        type: 'sine',
         duration: 0.09,
         gain: 0.13
       });
     }
 
-    /**
-     * Sonido suave al depositar mercancía en mostrador o vehículo.
-     */
-    playDeliver() {
+    playServeItem() {
       this._playTone({
-        freq: 310,
-        endFreq: 190,
+        freq: 587.33,
+        endFreq: 783.99,
         type: 'sine',
-        duration: 0.1,
-        gain: 0.14
+        duration: 0.09,
+        gain: 0.11
       });
     }
 
-    /**
-     * Tintineo doble al recoger fajos de dinero.
-     */
     playCash() {
       this._playTone({
-        freq: 987.77, // B5
+        freq: 987.77,
         type: 'sine',
-        duration: 0.11,
+        duration: 0.1,
         gain: 0.14,
         delay: 0
       });
       this._playTone({
-        freq: 1318.51, // E6
+        freq: 1318.51,
         type: 'triangle',
-        duration: 0.18,
+        duration: 0.17,
         gain: 0.14,
         delay: 0.055
       });
     }
 
-    /**
-     * Pequeño pulso al invertir dinero en un candado.
-     */
     playUnlockTick() {
       this._playTone({
         freq: 520,
-        endFreq: 600,
+        endFreq: 610,
         type: 'sine',
-        duration: 0.06,
-        gain: 0.09
+        duration: 0.055,
+        gain: 0.08
       });
     }
 
-    /**
-     * Fanfarria breve al desbloquear una nueva zona.
-     */
     playUnlockComplete() {
-      const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
+      const notes = [523.25, 659.25, 783.99, 1046.5];
       notes.forEach((n, idx) => {
         this._playTone({
           freq: n,
           type: 'triangle',
-          duration: 0.22,
-          gain: 0.16,
-          delay: idx * 0.07
+          duration: 0.2,
+          gain: 0.15,
+          delay: idx * 0.065
         });
       });
     }
 
-    /**
-     * Mejora comprada en el panel o estación.
-     */
     playUpgrade() {
       this._playTone({
         freq: 440,
         endFreq: 880,
         type: 'triangle',
-        duration: 0.2,
-        gain: 0.15
+        duration: 0.19,
+        gain: 0.14
       });
     }
 
-    /**
-     * Claxon amigable cuando llega un coche al Auto-Servicio.
-     */
+    playHire() {
+      const notes = [440, 554.37, 659.25];
+      notes.forEach((n, idx) => {
+        this._playTone({
+          freq: n,
+          type: 'sine',
+          duration: 0.15,
+          gain: 0.14,
+          delay: idx * 0.06
+        });
+      });
+    }
+
+    playLevelUp() {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      notes.forEach((n, idx) => {
+        this._playTone({
+          freq: n,
+          type: 'triangle',
+          duration: 0.25,
+          gain: 0.16,
+          delay: idx * 0.075
+        });
+      });
+    }
+
+    playNeedStaffAlert() {
+      this._playTone({
+        freq: 390,
+        endFreq: 330,
+        type: 'sine',
+        duration: 0.14,
+        gain: 0.07
+      });
+    }
+
     playCarHorn() {
       this._playTone({
         freq: 460,
         type: 'triangle',
-        duration: 0.09,
-        gain: 0.08,
+        duration: 0.085,
+        gain: 0.075,
         delay: 0
       });
       this._playTone({
         freq: 580,
         type: 'triangle',
-        duration: 0.13,
-        gain: 0.08,
-        delay: 0.11
+        duration: 0.12,
+        gain: 0.075,
+        delay: 0.1
       });
     }
   }
