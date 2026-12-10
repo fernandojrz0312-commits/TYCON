@@ -1,102 +1,196 @@
-export class SoundEngine {
-  constructor() {
-    this.ctx = null;
-    this.muted = false;
-    this.lastStepTime = 0;
-    this.lastTickTime = 0;
-  }
-
-  ensureContext() {
-    if (this.muted) return null;
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
+/**
+ * Motor de Audio Procedural con Web Audio API.
+ * Genera efectos de sonido claros y agradables sin depender de archivos externos.
+ */
+(function () {
+  class SoundManager {
+    constructor() {
+      this.ctx = null;
+      this.muted = localStorage.getItem('supermart_muted') === 'true';
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+
+    init() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.ctx = new AudioCtx();
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
     }
-    return this.ctx;
+
+    setMuted(value) {
+      this.muted = Boolean(value);
+      localStorage.setItem('supermart_muted', String(this.muted));
+      return this.muted;
+    }
+
+    toggleMute() {
+      return this.setMuted(!this.muted);
+    }
+
+    _playTone({ freq = 440, endFreq = null, type = 'sine', duration = 0.12, gain = 0.14, delay = 0 }) {
+      if (this.muted) return;
+      this.init();
+      if (!this.ctx) return;
+
+      const now = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const vol = this.ctx.createGain();
+
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      }
+
+      vol.gain.setValueAtTime(0.0001, now);
+      vol.gain.linearRampToValueAtTime(gain, now + 0.015);
+      vol.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      osc.connect(vol);
+      vol.connect(this.ctx.destination);
+
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    }
+
+    playPickup(stackCount = 1) {
+      const pitchBoost = Math.min(stackCount, 24) * 14;
+      this._playTone({
+        freq: 370 + pitchBoost,
+        endFreq: 540 + pitchBoost,
+        type: 'triangle',
+        duration: 0.085,
+        gain: 0.12
+      });
+    }
+
+    playDeliver() {
+      this._playTone({
+        freq: 320,
+        endFreq: 210,
+        type: 'sine',
+        duration: 0.09,
+        gain: 0.13
+      });
+    }
+
+    playServeItem() {
+      this._playTone({
+        freq: 587.33,
+        endFreq: 783.99,
+        type: 'sine',
+        duration: 0.09,
+        gain: 0.11
+      });
+    }
+
+    playCash() {
+      this._playTone({
+        freq: 987.77,
+        type: 'sine',
+        duration: 0.1,
+        gain: 0.14,
+        delay: 0
+      });
+      this._playTone({
+        freq: 1318.51,
+        type: 'triangle',
+        duration: 0.17,
+        gain: 0.14,
+        delay: 0.055
+      });
+    }
+
+    playUnlockTick() {
+      this._playTone({
+        freq: 520,
+        endFreq: 610,
+        type: 'sine',
+        duration: 0.055,
+        gain: 0.08
+      });
+    }
+
+    playUnlockComplete() {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((n, idx) => {
+        this._playTone({
+          freq: n,
+          type: 'triangle',
+          duration: 0.2,
+          gain: 0.15,
+          delay: idx * 0.065
+        });
+      });
+    }
+
+    playUpgrade() {
+      this._playTone({
+        freq: 440,
+        endFreq: 880,
+        type: 'triangle',
+        duration: 0.19,
+        gain: 0.14
+      });
+    }
+
+    playHire() {
+      const notes = [440, 554.37, 659.25];
+      notes.forEach((n, idx) => {
+        this._playTone({
+          freq: n,
+          type: 'sine',
+          duration: 0.15,
+          gain: 0.14,
+          delay: idx * 0.06
+        });
+      });
+    }
+
+    playLevelUp() {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      notes.forEach((n, idx) => {
+        this._playTone({
+          freq: n,
+          type: 'triangle',
+          duration: 0.25,
+          gain: 0.16,
+          delay: idx * 0.075
+        });
+      });
+    }
+
+    playNeedStaffAlert() {
+      this._playTone({
+        freq: 390,
+        endFreq: 330,
+        type: 'sine',
+        duration: 0.14,
+        gain: 0.07
+      });
+    }
+
+    playCarHorn() {
+      this._playTone({
+        freq: 460,
+        type: 'triangle',
+        duration: 0.085,
+        gain: 0.075,
+        delay: 0
+      });
+      this._playTone({
+        freq: 580,
+        type: 'triangle',
+        duration: 0.12,
+        gain: 0.075,
+        delay: 0.1
+      });
+    }
   }
 
-  toggleMute() {
-    this.muted = !this.muted;
-    return this.muted;
-  }
-
-  playTone(freq, type = 'sine', duration = 0.14, gainVal = 0.11, delay = 0) {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-
-    const now = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(gainVal, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
-  }
-
-  playCoin() {
-    this.playTone(987.77, 'triangle', 0.1, 0.13, 0);
-    this.playTone(1318.51, 'sine', 0.2, 0.15, 0.055);
-  }
-
-  playPickup() {
-    this.playTone(440, 'sine', 0.075, 0.07, 0);
-    this.playTone(587.33, 'triangle', 0.085, 0.07, 0.03);
-  }
-
-  playDrop() {
-    this.playTone(349.23, 'triangle', 0.08, 0.07, 0);
-    this.playTone(261.63, 'sine', 0.085, 0.06, 0.03);
-  }
-
-  playStep() {
-    const now = performance.now();
-    if (now - this.lastStepTime < 260) return;
-    this.lastStepTime = now;
-    this.playTone(165 + Math.random() * 20, 'sine', 0.04, 0.03, 0);
-  }
-
-  playChargeTick(ratio = 0.5) {
-    const now = performance.now();
-    if (now - this.lastTickTime < 110) return;
-    this.lastTickTime = now;
-    this.playTone(380 + ratio * 240, 'sine', 0.05, 0.04, 0);
-  }
-
-  playPayTick(ratio = 0.5) {
-    const now = performance.now();
-    if (now - this.lastTickTime < 85) return;
-    this.lastTickTime = now;
-    this.playTone(520 + ratio * 380, 'triangle', 0.06, 0.06, 0);
-  }
-
-  playUnlock() {
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    notes.forEach((n, i) => {
-      this.playTone(n, 'triangle', 0.2, 0.13, i * 0.06);
-    });
-  }
-
-  playStageUp() {
-    const chord = [523.25, 659.25, 783.99, 1046.5, 1318.51];
-    chord.forEach((n, i) => {
-      this.playTone(n, 'triangle', 0.35, 0.15, i * 0.075);
-    });
-  }
-
-  playCarChime() {
-    this.playTone(587.33, 'sine', 0.11, 0.065, 0);
-    this.playTone(440.0, 'sine', 0.15, 0.065, 0.1);
-  }
-}
+  window.SoundFX = new SoundManager();
+})();

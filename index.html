@@ -4,120 +4,153 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>SuperMart LEGO Tycoon 3D</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
-      }
-    }
-  </script>
 </head>
 <body>
-  <div id="game-container"></div>
+  <!-- Lienzo 3D principal -->
+  <canvas id="game-canvas"></canvas>
 
-  <!-- HUD Superior Minimalista (Sin paneles ni ventanas de gestión) -->
-  <header id="top-hud">
-    <div class="hud-left">
-      <div class="hud-pill money-pill" title="Dinero disponible">
-        <span class="pill-icon">💵</span>
-        <span id="hud-money">$160</span>
+  <!-- Capa para textos flotantes proyectados desde el mundo 3D (+$$, +1, alertas) -->
+  <div id="floating-layer" aria-hidden="true"></div>
+
+  <!-- HUD Minimalista e Interactivo -->
+  <header id="hud" class="hud hidden">
+    <div class="hud-top">
+      <!-- Indicadores principales -->
+      <div class="hud-stats">
+        <div class="pill money-pill" title="Dinero disponible">
+          <span class="pill-icon">💵</span>
+          <span id="ui-money">$0</span>
+        </div>
+        <div class="pill capacity-pill" title="Carga actual / Capacidad de pila">
+          <span class="pill-icon">📦</span>
+          <span id="ui-stack">0 / 6</span>
+        </div>
+        <div class="pill staff-pill" title="Empleados contratados activos">
+          <span class="pill-icon">👷</span>
+          <span id="ui-staff">0 / 5</span>
+        </div>
+        <div class="pill sales-pill" title="Ventas completadas">
+          <span class="pill-icon">⭐</span>
+          <span id="ui-sales">0</span>
+        </div>
       </div>
 
-      <div class="hud-pill" title="Cajas cargadas / Capacidad máxima">
-        <span class="pill-icon">📦</span>
-        <span id="hud-carry">0 / 4</span>
+      <!-- Barra de Nivel y Progreso (Niveles 1 al 10+) -->
+      <div class="level-card" title="Progreso hacia el siguiente nivel">
+        <div class="level-row">
+          <span id="ui-level-badge" class="level-badge">NV. 1</span>
+          <span id="ui-level-title" class="level-title">Apertura de Barrio</span>
+        </div>
+        <div class="level-bar-bg">
+          <div id="ui-level-bar" class="level-bar-fill" style="width: 0%"></div>
+        </div>
+        <div id="ui-level-goal" class="level-goal-text">Ventas: 0/4 • Ingresos: $0/$40</div>
       </div>
 
-      <div class="hud-pill" title="Personal activo contratado">
-        <span class="pill-icon">👷</span>
-        <span id="hud-staff">0 / 5</span>
-      </div>
-
-      <div class="hud-pill attract-pill" title="Atractivo del local: aumenta clientes y ganancias">
-        <span class="pill-icon">✨</span>
-        <span id="hud-attract">100%</span>
+      <!-- Controles rápidos: Mejoras, Personal, Zoom, Sonido y Pausa -->
+      <div class="hud-actions">
+        <button id="btn-upgrades" class="action-pill-btn upgrade-btn" title="Centro de Mejoras y Tienda">
+          <span>⚡</span>
+          <span class="btn-label">Mejoras</span>
+        </button>
+        <button id="btn-staff" class="action-pill-btn staff-btn" title="Contratar Personal">
+          <span>👷</span>
+          <span class="btn-label">Personal</span>
+        </button>
+        <button id="btn-zoom-in" class="icon-btn" title="Acercar cámara" aria-label="Acercar">+</button>
+        <button id="btn-zoom-out" class="icon-btn" title="Alejar cámara" aria-label="Alejar">−</button>
+        <button id="btn-mute" class="icon-btn" title="Silenciar / Activar sonido" aria-label="Sonido">🔊</button>
+        <button id="btn-pause" class="icon-btn" title="Pausa" aria-label="Pausa">⏸️</button>
       </div>
     </div>
 
-    <!-- Progreso Continuo de Etapa del Negocio -->
-    <div class="hud-center">
-      <div class="stage-card">
-        <div class="stage-header">
-          <span id="hud-stage-title">Etapa 1: Puesto Inicial</span>
-          <span id="hud-stage-pct">0%</span>
-        </div>
-        <div class="stage-track">
-          <div id="hud-stage-fill" class="stage-fill"></div>
-        </div>
-      </div>
-    </div>
+    <!-- Banner contextual de alertas / consejos -->
+    <div id="toast-banner" class="toast-banner hidden"></div>
 
-    <!-- Controles de Cámara, Audio, Pausa y Reinicio -->
-    <div class="hud-right">
-      <button id="btn-zoom-in" class="icon-btn" title="Acercar cámara" aria-label="Acercar">+</button>
-      <button id="btn-zoom-out" class="icon-btn" title="Alejar cámara" aria-label="Alejar">−</button>
-      <button id="btn-audio" class="icon-btn" title="Activar o silenciar audio" aria-label="Audio">🔊</button>
-      <button id="btn-pause" class="icon-btn" title="Pausar juego" aria-label="Pausar">⏸</button>
-      <button id="btn-reset" class="icon-btn danger-btn" title="Reiniciar partida" aria-label="Reiniciar">↺</button>
+    <!-- Centro de Gestión Rediseñado por Pestañas (Jugador / Tienda / Personal) -->
+    <aside id="management-modal" class="management-modal hidden" role="dialog" aria-label="Centro de Gestión">
+      <div class="panel-header">
+        <div>
+          <h2>Centro de Gestión</h2>
+          <p class="panel-subtitle">Mejora tus habilidades, expande la tienda y contrata equipo</p>
+        </div>
+        <button id="btn-close-management" class="close-mini" aria-label="Cerrar">✕</button>
+      </div>
+
+      <!-- Pestañas de Categoría -->
+      <div class="tabs-bar" role="tablist">
+        <button class="tab-btn active" data-tab="player" role="tab" aria-selected="true">🧑 Jugador</button>
+        <button class="tab-btn" data-tab="store" role="tab" aria-selected="false">🏪 Tienda</button>
+        <button class="tab-btn" data-tab="staff" role="tab" aria-selected="false">👷 Personal</button>
+      </div>
+
+      <!-- Contenedor dinámico de tarjetas de mejora / contratación -->
+      <div id="tab-content" class="upgrade-list"></div>
+    </aside>
+
+    <!-- Joystick táctil para móviles / pantallas táctiles -->
+    <div id="joystick-zone" class="joystick-zone" aria-hidden="true">
+      <div id="joystick-base" class="joystick-base">
+        <div id="joystick-knob" class="joystick-knob"></div>
+      </div>
     </div>
   </header>
 
-  <!-- Indicador Compacto al Pararse 0.7s sobre una Casilla del Suelo -->
-  <div id="pad-tooltip" class="pad-tooltip hidden">
-    <svg class="pad-ring-svg" viewBox="0 0 44 44" aria-hidden="true">
-      <circle class="pad-ring-bg" cx="22" cy="22" r="18"></circle>
-      <circle id="tooltip-ring-progress" class="pad-ring-fg" cx="22" cy="22" r="18"></circle>
-    </svg>
-    <div class="pad-tooltip-texts">
-      <div class="pad-tooltip-top">
-        <span class="pad-tooltip-badge" id="tooltip-category">MEJORA</span>
-        <span class="pad-tooltip-status" id="tooltip-status">Mantén 0.7s</span>
+  <!-- Pantalla Inicial -->
+  <div id="start-screen" class="overlay-screen">
+    <div class="modal-card">
+      <div class="badge-tag">3D BRICK STORE TYCOON</div>
+      <h1>SuperMart <span>3D</span></h1>
+      <p class="subtitle">
+        Recoge cajas del almacén, abastece los mostradores, <strong>atiende la caja o contrata personal</strong> para vender a clientes y vehículos a lo largo de <strong>10 niveles</strong>.
+      </p>
+      <div class="controls-hint">
+        <span>⌨️ <strong>WASD / Flechas</strong> para moverte • <strong>Rueda</strong> para zoom</span>
+        <span>👷 <strong>Regla clave:</strong> Los mostradores requieren un empleado o a ti en el puesto <strong>ATENDER</strong> para cobrar</span>
       </div>
-      <h3 id="tooltip-title">Capacidad de Carga</h3>
-      <p id="tooltip-desc">Nv. 0 → Lleva hasta 7 cajas</p>
-    </div>
-    <div class="pad-tooltip-cost" id="tooltip-cost">$80</div>
-  </div>
-
-  <!-- Banner de Evolución de Etapa -->
-  <div id="stage-banner" class="stage-banner hidden">
-    <span class="banner-kicker">¡NUEVA ETAPA ALCANZADA!</span>
-    <h2 id="banner-stage-name">Etapa 2: Minisúper</h2>
-    <p>Tu negocio sigue creciendo de forma continua</p>
-  </div>
-
-  <!-- Textos Flotantes de Cobro y Mejoras -->
-  <div id="floating-texts"></div>
-
-  <!-- Joystick Táctil para Móviles/Tablets -->
-  <div id="joystick-zone" aria-hidden="true">
-    <div id="joystick-base">
-      <div id="joystick-stick"></div>
+      <button id="btn-start" class="primary-btn">¡Abrir Tienda!</button>
     </div>
   </div>
 
-  <!-- Modal Limpio de Pausa -->
-  <div id="pause-overlay" class="modal-overlay hidden">
-    <div class="clean-dialog">
+  <!-- Modal de Subida de Nivel (Level Up Summary) -->
+  <div id="levelup-screen" class="overlay-screen hidden">
+    <div class="modal-card levelup-card">
+      <div class="badge-tag success-tag">¡OBJETIVO COMPLETADO!</div>
+      <h2 id="lvlup-heading">¡Subiste al Nivel 2!</h2>
+      <p id="lvlup-title" class="lvlup-subtitle">Primeros Clientes Frecuentes</p>
+      <div class="lvlup-rewards">
+        <div class="reward-box">
+          <span class="reward-label">Bono de Nivel</span>
+          <span id="lvlup-bonus" class="reward-value">+$35</span>
+        </div>
+        <div class="reward-box">
+          <span class="reward-label">Novedad Desbloqueada</span>
+          <span id="lvlup-unlock" class="reward-value-sm">Pedidos más grandes y mayor flujo</span>
+        </div>
+      </div>
+      <button id="btn-continue-level" class="primary-btn">¡Continuar!</button>
+    </div>
+  </div>
+
+  <!-- Pantalla de Pausa -->
+  <div id="pause-screen" class="overlay-screen hidden">
+    <div class="modal-card">
       <h2>Juego en Pausa</h2>
-      <p>Tu avance se guarda automáticamente en este navegador.</p>
-      <button id="btn-resume" class="primary-btn">Continuar</button>
-    </div>
-  </div>
-
-  <!-- Modal Limpio de Reinicio -->
-  <div id="reset-overlay" class="modal-overlay hidden">
-    <div class="clean-dialog">
-      <h2>¿Reiniciar Partida?</h2>
-      <p>Se borrará el progreso guardado y volverás al Puesto Inicial.</p>
-      <div class="dialog-actions">
-        <button id="btn-cancel-reset" class="secondary-btn">Cancelar</button>
-        <button id="btn-confirm-reset" class="danger-solid-btn">Sí, Reiniciar</button>
+      <p class="subtitle">Tu progreso, nivel, empleados y mejoras se guardan automáticamente en este navegador.</p>
+      <div class="modal-buttons">
+        <button id="btn-resume" class="primary-btn">Continuar</button>
+        <button id="btn-reset" class="danger-btn">Reiniciar Partida</button>
       </div>
     </div>
   </div>
 
-  <script type="module" src="js/game.js"></script>
+  <!-- Three.js desde CDN confiable (compatible con file:// y GitHub Pages sin CORS) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/game.js"></script>
 </body>
 </html>
