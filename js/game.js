@@ -1,1394 +1,2593 @@
 import * as THREE from 'three';
 import { SoundEngine } from './audio.js';
 
-const SAVE_KEY = 'supermart_lego_tycoon_3d_v1';
+const SAVE_KEY = 'supermart_casual_tycoon_v3';
+const ACTIVATION_DELAY = 0.7; // 0.7s de espera antes de activar compra en el suelo
 
-const STAGES = [
-  { name: 'Puesto Inicial', minCash: 0, baseDemandInterval: 4.8, maxCustomers: 4 },
-  { name: 'Minisúper', minCash: 2500, baseDemandInterval: 4.1, maxCustomers: 6 },
-  { name: 'Mercado Gourmet', minCash: 8500, baseDemandInterval: 3.4, maxCustomers: 8 },
-  { name: 'Plaza Comercial', minCash: 24000, baseDemandInterval: 2.8, maxCustomers: 10 },
-  { name: 'Imperio Comercial', minCash: 65000, baseDemandInterval: 2.2, maxCustomers: 12 }
-];
+// ============================================================================
+// 1. CONFIGURACIÓN DE PRODUCTOS, ETAPAS Y CASILLAS DEL SUELO (FUERA DE PASILLOS)
+// ============================================================================
 
-const PRODUCT_TYPES = [
-  { id: 'cereal', label: 'Cereal', color: 0xf2b738, price: 32 },
-  { id: 'soda', label: 'Refresco', color: 0xe24a3b, price: 26 },
-  { id: 'milk', label: 'Lácteo', color: 0x56a3e6, price: 38 },
-  { id: 'snack', label: 'Botana', color: 0x49b664, price: 30 }
-];
-
-const DEFAULT_SAVE = {
-  cash: 1500,
-  totalEarned: 1500,
-  muted: false,
-  upgrades: {
-    shelfCap: 0,
-    counterSpeed: 0,
-    driveThru: 0,
-    staffCount: 0,
-    expansion: 0,
-    tables: 0,
-    decor: 0
-  }
+const PRODUCT_LINES = {
+  grocery: { id: 'grocery', name: 'Abarrotes', color: 0x3b82f6, basePrice: 20 },
+  fruits: { id: 'fruits', name: 'Frutas', color: 0x22c55e, basePrice: 36 },
+  dairy: { id: 'dairy', name: 'Lácteos', color: 0x38bdf8, basePrice: 58 },
+  meat: { id: 'meat', name: 'Carnes', color: 0xf43f5e, basePrice: 86 },
+  bakery: { id: 'bakery', name: 'Panadería', color: 0xf59e0b, basePrice: 120 }
 };
 
-function loadSave() {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return structuredClone(DEFAULT_SAVE);
-    const parsed = JSON.parse(raw);
-    return {
-      cash: typeof parsed.cash === 'number' ? parsed.cash : DEFAULT_SAVE.cash,
-      totalEarned: typeof parsed.totalEarned === 'number' ? parsed.totalEarned : DEFAULT_SAVE.totalEarned,
-      muted: Boolean(parsed.muted),
-      upgrades: {
-        ...DEFAULT_SAVE.upgrades,
-        ...(parsed.upgrades || {})
-      }
-    };
-  } catch {
-    return structuredClone(DEFAULT_SAVE);
+const BUSINESS_STAGES = [
+  { id: 1, name: 'Etapa 1: Puesto Inicial', minInvested: 0 },
+  { id: 2, name: 'Etapa 2: Minisúper', minInvested: 550 },
+  { id: 3, name: 'Etapa 3: Mercado Gourmet', minInvested: 2200 },
+  { id: 4, name: 'Etapa 4: Plaza Comercial', minInvested: 6800 },
+  { id: 5, name: 'Etapa 5: Imperio Comercial', minInvested: 16500 }
+];
+
+const PAD_CATEGORY_STYLES = {
+  player: { border: '#2563eb', ring: '#2563eb', pillBg: '#dbeafe', pillText: '#1d4ed8', label: 'MEJORA' },
+  staff: { border: '#16a34a', ring: '#16a34a', pillBg: '#dcfce7', pillText: '#15803d', label: 'PERSONAL' },
+  product: { border: '#9333ea', ring: '#9333ea', pillBg: '#f3e8ff', pillText: '#7e22ce', label: 'PRODUCTO' },
+  expansion: { border: '#d97706', ring: '#d97706', pillBg: '#fef3c7', pillText: '#b45309', label: 'EXPANSIÓN' },
+  terrace: { border: '#0d9488', ring: '#0d9488', pillBg: '#ccfbf1', pillText: '#0f766e', label: 'PATIO' },
+  deco: { border: '#e11d48', ring: '#e11d48', pillBg: '#ffe4e6', pillText: '#be123c', label: 'ATRACTIVO' }
+};
+
+/**
+ * Todas las casillas interactivas están ubicadas exclusivamente en:
+ * - Borde norte pegado al muro superior (z = -7.5)
+ * - Esquina inferior izquierda para contratación de personal (x = -7.4.. -2.4, z = 6.7)
+ * - Patio lateral derecho para expansiones, mesas y decoración (x = 8.4.. 11.4)
+ * Dejando los pasillos centrales de trabajo 100% libres y despejados.
+ */
+const FLOOR_PADS = [
+  // --- BORDE SUPERIOR (PEGADOS AL MURO NORTE, LEJOS DE PASILLOS) ---
+  {
+    id: 'pad_cap',
+    category: 'player',
+    icon: '📦',
+    title: 'Capacidad Carga',
+    x: -7.4,
+    z: -7.5,
+    baseCost: 80,
+    growth: 2.35,
+    maxLevel: 8,
+    requires: null,
+    describe: (lvl) => `Nv. ${lvl} → Carga hasta ${4 + lvl * 3} cajas`
+  },
+  {
+    id: 'pad_spd',
+    category: 'player',
+    icon: '👟',
+    title: 'Velocidad Paso',
+    x: -4.7,
+    z: -7.5,
+    baseCost: 110,
+    growth: 2.4,
+    maxLevel: 6,
+    requires: null,
+    describe: (lvl) => `Nv. ${lvl} → +${(lvl + 1) * 12}% rapidez`
+  },
+  {
+    id: 'pad_prod_fruits',
+    category: 'product',
+    icon: '🍎',
+    title: 'Estante Frutas',
+    x: -2.0,
+    z: -7.5,
+    baseCost: 260,
+    growth: 2.45,
+    maxLevel: 6,
+    requires: null,
+    describe: (lvl) => (lvl === 0 ? 'Desbloquea Frutas ($36 base)' : `Nv. ${lvl} → Valor +${lvl * 30}%`)
+  },
+  {
+    id: 'pad_prod_dairy',
+    category: 'product',
+    icon: '🥛',
+    title: 'Estante Lácteos',
+    x: 0.7,
+    z: -7.5,
+    baseCost: 680,
+    growth: 2.5,
+    maxLevel: 6,
+    requires: 'pad_prod_fruits',
+    describe: (lvl) => (lvl === 0 ? 'Desbloquea Lácteos ($58 base)' : `Nv. ${lvl} → Valor +${lvl * 30}%`)
+  },
+  {
+    id: 'pad_prod_meat',
+    category: 'product',
+    icon: '🥩',
+    title: 'Estante Carnes',
+    x: 3.4,
+    z: -7.5,
+    baseCost: 1450,
+    growth: 2.55,
+    maxLevel: 6,
+    requires: 'pad_exp_east',
+    describe: (lvl) => (lvl === 0 ? 'Desbloquea Carnes ($86 base)' : `Nv. ${lvl} → Valor +${lvl * 32}%`)
+  },
+  {
+    id: 'pad_prod_bakery',
+    category: 'product',
+    icon: '🥐',
+    title: 'Panadería',
+    x: 6.1,
+    z: -7.5,
+    baseCost: 2900,
+    growth: 2.55,
+    maxLevel: 6,
+    requires: 'pad_exp_east',
+    describe: (lvl) => (lvl === 0 ? 'Desbloquea Panadería ($120 base)' : `Nv. ${lvl} → Valor +${lvl * 32}%`)
+  },
+
+  // --- ESQUINA INFERIOR IZQUIERDA (CONTRATACIÓN DE PERSONAL) ---
+  {
+    id: 'pad_hire_cashier1',
+    category: 'staff',
+    icon: '🧑‍💼',
+    title: 'Cajero Caja 1',
+    x: -7.4,
+    z: 6.7,
+    baseCost: 140,
+    growth: 2.45,
+    maxLevel: 6,
+    requires: null,
+    describe: (lvl) => (lvl === 0 ? 'Atiende Caja 1 automáticamente' : `Nv. ${lvl} → Cobro +${lvl * 22}% rápido`)
+  },
+  {
+    id: 'pad_hire_stocker1',
+    category: 'staff',
+    icon: '📋',
+    title: 'Reponedor 1',
+    x: -4.8,
+    z: 6.7,
+    baseCost: 210,
+    growth: 2.5,
+    maxLevel: 6,
+    requires: null,
+    describe: (lvl) => (lvl === 0 ? 'Surte mostradores y auto-servicio' : `Nv. ${lvl} → Lleva ${3 + lvl * 2} cajas`)
+  },
+  {
+    id: 'pad_hire_drive1',
+    category: 'staff',
+    icon: '🚗',
+    title: 'Cajero Auto-Serv',
+    x: -2.2,
+    z: 6.7,
+    baseCost: 290,
+    growth: 2.5,
+    maxLevel: 6,
+    requires: null,
+    describe: (lvl) => (lvl === 0 ? 'Atiende ventanilla de autos' : `Nv. ${lvl} → Despacho +${lvl * 22}% rápido`)
+  },
+  {
+    id: 'pad_hire_cashier2',
+    category: 'staff',
+    icon: '👩‍💼',
+    title: 'Cajero Caja 2',
+    x: -7.4,
+    z: 4.3,
+    baseCost: 850,
+    growth: 2.5,
+    maxLevel: 6,
+    requires: 'pad_exp_east',
+    describe: (lvl) => (lvl === 0 ? 'Atiende Caja 2 automáticamente' : `Nv. ${lvl} → Cobro +${lvl * 22}% rápido`)
+  },
+  {
+    id: 'pad_hire_stocker2',
+    category: 'staff',
+    icon: '🏃',
+    title: 'Reponedor 2',
+    x: -4.8,
+    z: 4.3,
+    baseCost: 1650,
+    growth: 2.55,
+    maxLevel: 6,
+    requires: 'pad_exp_east',
+    describe: (lvl) => (lvl === 0 ? 'Segundo reponedor veloz' : `Nv. ${lvl} → Carga ${4 + lvl * 2} cajas`)
+  },
+
+  // --- PATIO LATERAL DERECHO (EXPANSIONES, MESAS Y DECORACIÓN) ---
+  {
+    id: 'pad_exp_east',
+    category: 'expansion',
+    icon: '🏗️',
+    title: 'Ampliar Salón + Caja 2',
+    x: 8.6,
+    z: -4.8,
+    baseCost: 480,
+    growth: 1,
+    maxLevel: 1,
+    requires: null,
+    describe: () => 'Expande piso cálido e instala Caja 2'
+  },
+  {
+    id: 'pad_exp_terrace',
+    category: 'terrace',
+    icon: '☀️',
+    title: 'Abrir Patio Gourmet',
+    x: 8.6,
+    z: -2.1,
+    baseCost: 620,
+    growth: 1,
+    maxLevel: 1,
+    requires: null,
+    describe: () => 'Habilita área de mesas con propinas'
+  },
+  {
+    id: 'pad_deco_planter',
+    category: 'deco',
+    icon: '🌺',
+    title: 'Jardinera Floral',
+    x: 8.6,
+    z: 0.6,
+    baseCost: 190,
+    growth: 2.25,
+    maxLevel: 3,
+    requires: null,
+    describe: (lvl) => `Nv. ${lvl} → +14% Atractivo del Local`
+  },
+  {
+    id: 'pad_deco_tree',
+    category: 'deco',
+    icon: '🌳',
+    title: 'Árbol Ornamental',
+    x: 8.6,
+    z: 3.3,
+    baseCost: 380,
+    growth: 2.3,
+    maxLevel: 3,
+    requires: null,
+    describe: (lvl) => `Nv. ${lvl} → +18% Atractivo y clientes`
+  },
+  {
+    id: 'pad_table_1',
+    category: 'terrace',
+    icon: '🪑',
+    title: 'Mesa Patio 1',
+    x: 11.4,
+    z: -4.8,
+    baseCost: 450,
+    growth: 1,
+    maxLevel: 1,
+    requires: 'pad_exp_terrace',
+    describe: () => 'Clientes se sientan y dejan propinas'
+  },
+  {
+    id: 'pad_table_2',
+    category: 'terrace',
+    icon: '⛱️',
+    title: 'Mesa Patio 2',
+    x: 11.4,
+    z: -2.1,
+    baseCost: 1150,
+    growth: 1,
+    maxLevel: 1,
+    requires: 'pad_exp_terrace',
+    describe: () => 'Segunda mesa con sombrilla y propinas'
+  },
+  {
+    id: 'pad_table_3',
+    category: 'terrace',
+    icon: '🍹',
+    title: 'Mesa Patio 3',
+    x: 11.4,
+    z: 0.6,
+    baseCost: 2600,
+    growth: 1,
+    maxLevel: 1,
+    requires: 'pad_table_1',
+    describe: () => 'Tercera mesa de consumo exterior'
+  },
+  {
+    id: 'pad_deco_fountain',
+    category: 'deco',
+    icon: '⛲',
+    title: 'Fuente de Agua',
+    x: 11.4,
+    z: 3.3,
+    baseCost: 2400,
+    growth: 2.4,
+    maxLevel: 3,
+    requires: 'pad_exp_terrace',
+    describe: (lvl) => `Nv. ${lvl} → +28% Atractivo del Local`
   }
+];
+
+function getPadCost(padDef, level) {
+  if (level >= padDef.maxLevel) return 0;
+  return Math.round(padDef.baseCost * Math.pow(padDef.growth, level));
 }
 
-function writeSave(data) {
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
-  } catch {
-    // Ignorar fallo de cuota en modo privado
+// ============================================================================
+// 2. TEXTURAS PROCEDURALES LIMPIAS (MADERA CÁLIDA, CARRETERA, TAPETES, BADGES)
+// ============================================================================
+
+function createWarmWoodTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  // Base color madera/arena clara #cfa980
+  ctx.fillStyle = '#cfa980';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Tablones suaves y cálidos
+  const plankH = 64;
+  for (let i = 0; i < 4; i++) {
+    const y = i * plankH;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 248, 238, 0.14)' : 'rgba(168, 124, 82, 0.12)';
+    ctx.fillRect(0, y, 256, plankH - 2);
+    ctx.fillStyle = 'rgba(138, 98, 60, 0.24)';
+    ctx.fillRect(0, y + plankH - 2, 256, 2);
   }
+
+  // Juntas verticales alternadas
+  ctx.fillStyle = 'rgba(138, 98, 60, 0.2)';
+  ctx.fillRect(128, 0, 2, 64);
+  ctx.fillRect(64, 64, 2, 64);
+  ctx.fillRect(192, 128, 2, 64);
+  ctx.fillRect(110, 192, 2, 64);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
-function getUpgradeCost(key, level) {
-  const bases = {
-    shelfCap: 450,
-    counterSpeed: 550,
-    driveThru: 900,
-    staffCount: 1100,
-    expansion: 1600,
-    tables: 800,
-    decor: 650
-  };
-  const growths = {
-    shelfCap: 1.65,
-    counterSpeed: 1.72,
-    driveThru: 1.85,
-    staffCount: 1.9,
-    expansion: 2.05,
-    tables: 1.75,
-    decor: 1.7
-  };
-  return Math.round((bases[key] || 500) * Math.pow(growths[key] || 1.75, level));
+function createDiagonalRoadTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  // Asfalto gris oscuro limpio
+  ctx.fillStyle = '#374151';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Bordes claros sutiles
+  ctx.fillStyle = '#9ca3af';
+  ctx.fillRect(10, 0, 6, 256);
+  ctx.fillRect(240, 0, 6, 256);
+
+  // Línea blanca discontinua central
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(123, 20, 10, 88);
+  ctx.fillRect(123, 148, 10, 88);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
-function computeStage(totalEarned) {
-  let current = STAGES[0];
-  for (const st of STAGES) {
-    if (totalEarned >= st.minCash) current = st;
-  }
-  return current;
+function createCashMatTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  ctx.clearRect(0, 0, 256, 256);
+  ctx.fillStyle = 'rgba(240, 253, 244, 0.92)';
+  ctx.beginPath();
+  ctx.roundRect(14, 14, 228, 228, 36);
+  ctx.fill();
+
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = '#22c55e';
+  ctx.stroke();
+
+  ctx.fillStyle = '#16a34a';
+  ctx.font = '900 54px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('$', 128, 128);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
-class SuperMartGame {
-  constructor() {
-    this.save = loadSave();
-    this.audio = new SoundEngine();
-    this.audio.setMuted(this.save.muted);
+function createLegoFaceTexture(variant = 'player') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
 
-    this.canvas = document.getElementById('game-canvas');
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x6eb346);
-    this.scene.fog = new THREE.FogExp2(0x6eb346, 0.0085);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, 0, 256, 128);
 
-    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.1, 160);
-    this.cameraDistance = 34;
-    this.updateCameraPosition();
+  // Ojos expresivos estilo LEGO casual
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.arc(105, 52, 7.5, 0, Math.PI * 2);
+  ctx.arc(151, 52, 7.5, 0, Math.PI * 2);
+  ctx.fill();
 
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(107, 49, 2.5, 0, Math.PI * 2);
+  ctx.arc(153, 49, 2.5, 0, Math.PI * 2);
+  ctx.fill();
 
-    this.clock = new THREE.Clock();
-    this.keys = new Set();
-    this.joystickVec = { x: 0, z: 0 };
+  // Cejas amigables
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(95, 38);
+  ctx.lineTo(113, 36);
+  ctx.moveTo(143, 36);
+  ctx.lineTo(161, 38);
+  ctx.stroke();
 
-    // Estado del mundo y entidades
-    this.warehouseBoxes = []; // cajas disponibles en almacén
-    this.shelfStacks = []; // pilas de productos en góndolas
-    this.counters = []; // mostradores de venta
-    this.cashPiles = []; // pilas de dinero en el suelo
-    this.customers = [];
-    this.staffMembers = [];
-    this.cars = [];
-    this.tableSpots = [];
-    this.decorProps = [];
-    this.floorPads = []; // casillas interactivas laterales/esquinas
+  // Sonrisa
+  ctx.beginPath();
+  ctx.lineWidth = 4.5;
+  ctx.arc(128, 65, 20, 0.18 * Math.PI, 0.82 * Math.PI);
+  ctx.stroke();
 
-    this.activePadProgress = null; // { pad, elapsed, required }
-    this.spawnTimer = 1.2;
-    this.carTimer = 4.5;
-    this.toastTimeout = null;
-
-    this.setupLighting();
-    this.buildEnvironment();
-    this.buildStoreLayout();
-    this.buildFloorPads();
-    this.buildPlayer();
-    this.syncWorldToSave();
-    this.bindUI();
-    this.updateHUD();
-
-    this.animate = this.animate.bind(this);
-    requestAnimationFrame(this.animate);
-  }
-
-  setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xfffdf7, 0x7a9c59, 0.92);
-    hemi.position.set(0, 30, 0);
-    this.scene.add(hemi);
-
-    const dirLight = new THREE.DirectionalLight(0xfff8e7, 1.35);
-    dirLight.position.set(18, 28, 16);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 2048;
-    dirLight.shadow.mapSize.height = 2048;
-    dirLight.shadow.camera.near = 4;
-    dirLight.shadow.camera.far = 85;
-    const d = 26;
-    dirLight.shadow.camera.left = -d;
-    dirLight.shadow.camera.right = d;
-    dirLight.shadow.camera.top = d;
-    dirLight.shadow.camera.bottom = -d;
-    dirLight.shadow.bias = -0.0005;
-    this.scene.add(dirLight);
-  }
-
-  updateCameraPosition() {
-    // Ángulo isométrico clásico limpio
-    const offsetX = this.cameraDistance * 0.62;
-    const offsetY = this.cameraDistance * 0.72;
-    const offsetZ = this.cameraDistance * 0.62;
-    const target = this.player ? this.player.group.position : new THREE.Vector3(0, 0, 1);
-    this.camera.position.set(target.x * 0.35 + offsetX, offsetY, target.z * 0.35 + offsetZ);
-    this.camera.lookAt(target.x * 0.35, 0, target.z * 0.35);
-  }
-
-  buildEnvironment() {
-    // Césped exterior amplio
-    const grassGeo = new THREE.PlaneGeometry(140, 140);
-    const grassMat = new THREE.MeshStandardMaterial({ color: 0x6eb346, roughness: 0.9 });
-    const grass = new THREE.Mesh(grassGeo, grassMat);
-    grass.rotation.x = -Math.PI / 2;
-    grass.position.y = -0.08;
-    grass.receiveShadow = true;
-    this.scene.add(grass);
-
-    // Piso interior cálido de madera / arena clara (#cfa980)
-    this.storeFloorGroup = new THREE.Group();
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0xcfa980, roughness: 0.72 });
-    this.mainFloorMesh = new THREE.Mesh(new THREE.BoxGeometry(18, 0.16, 13), floorMat);
-    this.mainFloorMesh.position.set(-0.5, 0.0, 0.5);
-    this.mainFloorMesh.receiveShadow = true;
-    this.storeFloorGroup.add(this.mainFloorMesh);
-
-    // Extensión lateral derecha (desbloqueable con casilla de expansión)
-    this.extensionFloorMesh = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.16, 13), floorMat);
-    this.extensionFloorMesh.position.set(12.25, 0.0, 0.5);
-    this.extensionFloorMesh.receiveShadow = true;
-    this.extensionFloorMesh.visible = false;
-    this.storeFloorGroup.add(this.extensionFloorMesh);
-
-    this.scene.add(this.storeFloorGroup);
-
-    // Muros bajos color terracota / coral (#c95b49) que nunca bloquean la cámara isométrica
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xc95b49, roughness: 0.65 });
-    this.wallsGroup = new THREE.Group();
-
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(18.4, 0.95, 0.45), wallMat);
-    backWall.position.set(-0.5, 0.52, -5.8);
-    backWall.castShadow = true;
-    backWall.receiveShadow = true;
-    this.wallsGroup.add(backWall);
-
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, 13.4), wallMat);
-    leftWall.position.set(-9.5, 0.52, 0.5);
-    leftWall.castShadow = true;
-    leftWall.receiveShadow = true;
-    this.wallsGroup.add(leftWall);
-
-    // Muro derecho que se desplaza al expandir el terreno
-    this.rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, 13.4), wallMat);
-    this.rightWall.position.set(8.5, 0.52, 0.5);
-    this.rightWall.castShadow = true;
-    this.rightWall.receiveShadow = true;
-    this.wallsGroup.add(this.rightWall);
-
-    // Muro frontal bajo con apertura de entrada centrada
-    const frontLeftWall = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.95, 0.45), wallMat);
-    frontLeftWall.position.set(-5.9, 0.52, 6.8);
-    frontLeftWall.castShadow = true;
-    this.wallsGroup.add(frontLeftWall);
-
-    this.frontRightWall = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.95, 0.45), wallMat);
-    this.frontRightWall.position.set(4.9, 0.52, 6.8);
-    frontRightWall.castShadow = true;
-    this.wallsGroup.add(this.frontRightWall);
-
-    this.scene.add(this.wallsGroup);
-
-    // Cerca baja de madera azul (#3b78b8) separando zona izquierda de almacén y ventas
-    const blueFenceMat = new THREE.MeshStandardMaterial({ color: 0x3b78b8, roughness: 0.55 });
-    const fenceGroup = new THREE.Group();
-    const fenceBar1 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.35, 7.2), blueFenceMat);
-    fenceBar1.position.set(-3.4, 0.46, -1.2);
-    fenceBar1.castShadow = true;
-    const fenceBar2 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 7.2), blueFenceMat);
-    fenceBar2.position.set(-3.4, 0.22, -1.2);
-    fenceGroup.add(fenceBar1, fenceBar2);
-    for (let z = -4.6; z <= 2.2; z += 1.7) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.65, 0.26), blueFenceMat);
-      post.position.set(-3.4, 0.4, z);
-      post.castShadow = true;
-      fenceGroup.add(post);
-    }
-    this.scene.add(fenceGroup);
-
-    // Carretera gris oscura con líneas blancas discontinuas en diagonal inferior derecha
-    const roadGroup = new THREE.Group();
-    roadGroup.position.set(14, 0.02, 16);
-    roadGroup.rotation.y = -Math.PI / 5;
-
-    const roadMat = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.88 });
-    const roadMesh = new THREE.Mesh(new THREE.BoxGeometry(56, 0.04, 6.2), roadMat);
-    roadMesh.receiveShadow = true;
-    roadGroup.add(roadMesh);
-
-    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf5f7fa });
-    for (let x = -24; x <= 24; x += 4.2) {
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.05, 0.2), stripeMat);
-      stripe.position.set(x, 0.03, 0);
-      roadGroup.add(stripe);
-    }
-    this.scene.add(roadGroup);
-
-    // Árboles redondeados low-poly decorativos en el césped
-    const treePositions = [
-      [-12.5, -4.5],
-      [-13.5, 5.5],
-      [12.5, -7.5],
-      [18.5, 2.5],
-      [-6.5, 11.5],
-      [3.5, 12.5]
-    ];
-    treePositions.forEach(([tx, tz]) => {
-      this.createLowPolyTree(tx, tz);
-    });
-  }
-
-  createLowPolyTree(x, z) {
-    const tree = new THREE.Group();
-    tree.position.set(x, 0.08, z);
-
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.34, 1.2, 8),
-      new THREE.MeshStandardMaterial({ color: 0x7b5233, roughness: 0.85 })
-    );
-    trunk.position.y = 0.6;
-    trunk.castShadow = true;
-    tree.add(trunk);
-
-    const foliageMat = new THREE.MeshStandardMaterial({ color: 0x4c9a34, roughness: 0.75 });
-    const crown1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 1), foliageMat);
-    crown1.position.y = 1.75;
-    crown1.castShadow = true;
-    tree.add(crown1);
-
-    const crown2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.82, 1), foliageMat);
-    crown2.position.set(0.55, 1.45, 0.35);
-    crown2.castShadow = true;
-    tree.add(crown2);
-
-    this.scene.add(tree);
-  }
-
-  buildStoreLayout() {
-    // 1) Estanterías de almacén a la izquierda con cajas apiladas
-    const shelfMat = new THREE.MeshStandardMaterial({ color: 0x8d6748, roughness: 0.75 });
-    const shelfCoords = [
-      [-7.4, -3.5],
-      [-7.4, -0.5],
-      [-7.4, 2.5]
-    ];
-
-    shelfCoords.forEach(([sx, sz], idx) => {
-      const rack = new THREE.Group();
-      rack.position.set(sx, 0.08, sz);
-
-      const base = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 2.2), shelfMat);
-      base.position.y = 0.07;
-      base.castShadow = true;
-      base.receiveShadow = true;
-
-      const mid = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 2.1), shelfMat);
-      mid.position.y = 0.95;
-      mid.castShadow = true;
-
-      const top = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 2.1), shelfMat);
-      top.position.y = 1.8;
-      top.castShadow = true;
-
-      for (const px of [-0.7, 0.7]) {
-        for (const pz of [-0.95, 0.95]) {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.85, 0.12), shelfMat);
-          post.position.set(px, 0.92, pz);
-          post.castShadow = true;
-          rack.add(post);
-        }
-      }
-      rack.add(base, mid, top);
-      this.scene.add(rack);
-
-      // Cajas apiladas que el jugador puede recoger para reabastecer
-      const prod = PRODUCT_TYPES[idx % PRODUCT_TYPES.length];
-      for (let b = 0; b < 4; b++) {
-        const boxGeo = new THREE.BoxGeometry(0.56, 0.44, 0.56);
-        const boxMat = new THREE.MeshStandardMaterial({ color: prod.color, roughness: 0.5 });
-        const boxMesh = new THREE.Mesh(boxGeo, boxMat);
-        const row = b % 2;
-        const col = Math.floor(b / 2);
-        boxMesh.position.set(sx + (row - 0.5) * 0.62, 0.36 + col * 0.46, sz + (row === 0 ? -0.35 : 0.35));
-        boxMesh.castShadow = true;
-        this.scene.add(boxMesh);
-        this.warehouseBoxes.push({
-          mesh: boxMesh,
-          product: prod,
-          homePos: boxMesh.position.clone(),
-          available: true,
-          respawnTimer: 0
-        });
-      }
-    });
-
-    // 2) Góndolas de venta en el centro (con pasillos amplios libres alrededor)
-    const gondolaSpots = [
-      { x: -0.2, z: -2.4, product: PRODUCT_TYPES[0] },
-      { x: -0.2, z: 0.6, product: PRODUCT_TYPES[1] },
-      { x: 3.4, z: -2.4, product: PRODUCT_TYPES[2] },
-      { x: 3.4, z: 0.6, product: PRODUCT_TYPES[3] }
-    ];
-
-    gondolaSpots.forEach((spot) => {
-      const group = new THREE.Group();
-      group.position.set(spot.x, 0.08, spot.z);
-
-      const stand = new THREE.Mesh(
-        new THREE.BoxGeometry(1.5, 0.85, 1.5),
-        new THREE.MeshStandardMaterial({ color: 0xe9dfd1, roughness: 0.65 })
-      );
-      stand.position.y = 0.425;
-      stand.castShadow = true;
-      stand.receiveShadow = true;
-      group.add(stand);
-
-      const itemsGroup = new THREE.Group();
-      itemsGroup.position.y = 0.85;
-      group.add(itemsGroup);
-      this.scene.add(group);
-
-      this.shelfStacks.push({
-        x: spot.x,
-        z: spot.z,
-        product: spot.product,
-        count: 4,
-        maxCount: 6,
-        itemsGroup,
-        swayPhase: Math.random() * Math.PI * 2
-      });
-      this.rebuildShelfVisual(this.shelfStacks[this.shelfStacks.length - 1]);
-    });
-
-    // 3) Mostradores limpios (azul claro y beige) con etiquetas flotantes de estado
-    const counterConfigs = [
-      { id: 'main', x: 1.6, z: 4.1, isDriveThru: false },
-      { id: 'drivethru', x: 5.8, z: 4.1, isDriveThru: true, unlocked: false }
-    ];
-
-    counterConfigs.forEach((cfg) => {
-      const counterGroup = new THREE.Group();
-      counterGroup.position.set(cfg.x, 0.08, cfg.z);
-
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(2.2, 0.95, 1.35),
-        new THREE.MeshStandardMaterial({ color: 0x7cb5e8, roughness: 0.5 })
-      );
-      body.position.y = 0.475;
-      body.castShadow = true;
-      body.receiveShadow = true;
-
-      const topTrim = new THREE.Mesh(
-        new THREE.BoxGeometry(2.32, 0.14, 1.45),
-        new THREE.MeshStandardMaterial({ color: 0xf0e5d3, roughness: 0.55 })
-      );
-      topTrim.position.y = 1.0;
-      topTrim.castShadow = true;
-
-      const badge = this.createStatusBadge('ATENDIENDO', '#1fa14b');
-      badge.position.set(0, 2.05, 0);
-
-      counterGroup.add(body, topTrim, badge);
-      counterGroup.visible = !cfg.isDriveThru;
-      this.scene.add(counterGroup);
-
-      this.counters.push({
-        id: cfg.id,
-        x: cfg.x,
-        z: cfg.z,
-        servePos: new THREE.Vector3(cfg.x, 0.08, cfg.z - 1.35),
-        group: counterGroup,
-        badge,
-        isDriveThru: cfg.isDriveThru,
-        unlocked: !cfg.isDriveThru,
-        busyCustomer: null,
-        serveProgress: 0
-      });
-    });
-
-    // 4) Tapetes con borde verde para pilas de billetes verdes
-    const cashZones = [
-      new THREE.Vector3(1.6, 0.09, 2.2),
-      new THREE.Vector3(5.8, 0.09, 2.2)
-    ];
-    cashZones.forEach((pos) => {
-      const pad = new THREE.Mesh(
-        new THREE.BoxGeometry(1.5, 0.03, 1.5),
-        new THREE.MeshStandardMaterial({ color: 0xeef8f0, roughness: 0.7 })
-      );
-      pad.position.copy(pos);
-      pad.receiveShadow = true;
-      this.scene.add(pad);
-
-      const border = new THREE.Mesh(
-        new THREE.RingGeometry(0.68, 0.78, 4),
-        new THREE.MeshBasicMaterial({ color: 0x22a04b, side: THREE.DoubleSide })
-      );
-      border.rotation.x = -Math.PI / 2;
-      border.rotation.z = Math.PI / 4;
-      border.position.set(pos.x, pos.y + 0.02, pos.z);
-      this.scene.add(border);
-    });
-  }
-
-  rebuildShelfVisual(stack) {
-    while (stack.itemsGroup.children.length > 0) {
-      stack.itemsGroup.remove(stack.itemsGroup.children[0]);
-    }
-    const itemMat = new THREE.MeshStandardMaterial({ color: stack.product.color, roughness: 0.45 });
-    for (let i = 0; i < stack.count; i++) {
-      const col = i % 2;
-      const layer = Math.floor(i / 2);
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.42), itemMat);
-      mesh.position.set((col - 0.5) * 0.52, 0.18 + layer * 0.36, 0);
-      mesh.castShadow = true;
-      stack.itemsGroup.add(mesh);
-    }
-  }
-
-  createStatusBadge(text, bgHex) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 64;
-    const ctx = canvas.getContext('2d');
-
-    ctx.fillStyle = bgHex;
+  if (variant === 'customer') {
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
     ctx.beginPath();
-    ctx.roundRect(8, 8, 240, 48, 20);
+    ctx.arc(89, 67, 6.5, 0, Math.PI * 2);
+    ctx.arc(167, 67, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Tapete plano compacto y luminoso (fondo blanco/crema, borde por categoría,
+ * texto oscuro muy legible, costo claro y anillo circular de progreso).
+ */
+function createCompactFloorMatTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+
+  function wrapLines(text, maxW) {
+    const words = text.split(' ');
+    const lines = [];
+    let curr = '';
+    for (const w of words) {
+      const test = curr ? `${curr} ${w}` : w;
+      if (ctx.measureText(test).width > maxW && curr) {
+        lines.push(curr);
+        curr = w;
+      } else {
+        curr = test;
+      }
+    }
+    if (curr) lines.push(curr);
+    return lines.slice(0, 2);
+  }
+
+  function update({
+    category = 'player',
+    icon = '📦',
+    title = '',
+    costText = '$80',
+    chargeRatio = 0,
+    payRatio = 0,
+    isMaxed = false,
+    canAfford = true
+  }) {
+    const style = PAD_CATEGORY_STYLES[category] || PAD_CATEGORY_STYLES.player;
+    ctx.clearRect(0, 0, 512, 512);
+
+    // Sombra suave del tapete
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+    ctx.beginPath();
+    ctx.roundRect(22, 26, 468, 468, 56);
     ctx.fill();
 
-    ctx.lineWidth = 4;
+    // Base blanca/crema luminosa
+    ctx.fillStyle = '#fffdf9';
+    ctx.beginPath();
+    ctx.roundRect(20, 20, 472, 472, 56);
+    ctx.fill();
+
+    // Borde de color por categoría
+    ctx.lineWidth = 18;
+    ctx.strokeStyle = isMaxed ? '#94a3b8' : style.border;
+    ctx.stroke();
+
+    // Etiqueta superior de categoría
+    ctx.fillStyle = isMaxed ? '#f1f5f9' : style.pillBg;
+    ctx.beginPath();
+    ctx.roundRect(136, 42, 240, 42, 21);
+    ctx.fill();
+
+    ctx.fillStyle = isMaxed ? '#64748b' : style.pillText;
+    ctx.font = '800 22px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(style.label, 256, 64);
+
+    // Anillo circular de progreso alrededor del ícono central (retardo 0.7s + pago)
+    const cx = 256;
+    const cy = 172;
+    const radius = 64;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.stroke();
+
+    const activeRatio = isMaxed ? 1 : payRatio > 0 ? payRatio : chargeRatio;
+    if (activeRatio > 0.01) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, activeRatio));
+      ctx.lineWidth = 12;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = isMaxed ? '#94a3b8' : payRatio > 0 ? '#16a34a' : style.ring;
+      ctx.stroke();
+    }
+
+    // Ícono central
+    ctx.font = '68px sans-serif';
+    ctx.fillText(icon, cx, cy + 4);
+
+    // Título oscuro muy legible
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '800 34px sans-serif';
+    const lines = wrapLines(title, 420);
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, 256, 286 + idx * 38);
+    });
+
+    // Costo claro en la parte inferior
+    const costY = lines.length > 1 ? 396 : 374;
+    ctx.fillStyle = isMaxed ? '#94a3b8' : canAfford ? '#15803d' : '#b45309';
+    ctx.font = '900 46px sans-serif';
+    ctx.fillText(isMaxed ? 'MÁXIMO' : costText, 256, costY);
+
+    texture.needsUpdate = true;
+  }
+
+  return { texture, update };
+}
+
+/**
+ * Etiqueta flotante 3D limpia para mostradores (`ATENDIENDO` / `SIN CAJERO`) y globos de pedido.
+ */
+function createFloatingStatusSprite() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(2.2, 0.66, 1);
+
+  let lastKey = '';
+  function setStatus(text, isReady = true) {
+    const key = `${text}_${isReady}`;
+    if (key === lastKey) return;
+    lastKey = key;
+
+    ctx.clearRect(0, 0, 320, 96);
+    ctx.fillStyle = isReady ? '#16a34a' : '#f59e0b';
+    ctx.beginPath();
+    ctx.roundRect(14, 16, 292, 64, 32);
+    ctx.fill();
+
+    ctx.lineWidth = 5;
     ctx.strokeStyle = '#ffffff';
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 22px sans-serif';
+    ctx.font = '900 28px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, 128, 33);
+    ctx.fillText(text, 160, 49);
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true });
-    const sprite = new THREE.Sprite(spriteMat);
-    sprite.scale.set(2.3, 0.58, 1);
-    return sprite;
+    tex.needsUpdate = true;
   }
 
-  createPadTexture(title, subtitle, borderColor) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
+  setStatus('SIN CAJERO', false);
+  return { sprite, setStatus };
+}
 
-    ctx.fillStyle = '#fffdf8';
-    ctx.fillRect(0, 0, 512, 256);
+function createOrderBubbleSprite() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 192;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
 
-    ctx.lineWidth = 18;
-    ctx.strokeStyle = borderColor;
-    ctx.strokeRect(9, 9, 494, 238);
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.35, 0.68, 1);
 
-    ctx.fillStyle = '#1b2028';
-    ctx.font = '800 34px sans-serif';
+  let lastCount = -1;
+  function setCount(count) {
+    if (count === lastCount) return;
+    lastCount = count;
+    ctx.clearRect(0, 0, 192, 96);
+    if (count <= 0) return;
+
+    ctx.fillStyle = '#fffdf9';
+    ctx.beginPath();
+    ctx.roundRect(16, 12, 160, 64, 30);
+    ctx.fill();
+
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#3b82f6';
+    ctx.stroke();
+
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '800 30px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, 256, 98);
+    ctx.fillText(`📦 ×${count}`, 96, 45);
 
-    ctx.fillStyle = borderColor;
-    ctx.font = '800 38px sans-serif';
-    ctx.fillText(subtitle, 256, 168);
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
+    tex.needsUpdate = true;
   }
 
-  buildFloorPads() {
-    // Casillas ubicadas SOLO en bordes, esquinas y laterales dedicados, lejos de rutas de paso
+  return { sprite, setCount };
+}
+
+// ============================================================================
+// 3. MODELOS ESTILIZADOS CASUAL TYCOON / LEGO SUAVE (CERO ESTÉTICA ROBLOX)
+// ============================================================================
+
+function enableShadows(obj) {
+  obj.traverse((child) => {
+    if (child.isMesh) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+    }
+  });
+  return obj;
+}
+
+/**
+ * Minifigura LEGO casual con proporciones suaves y estilizadas:
+ * cabeza cilíndrica amarilla con stud superior, torso y extremidades redondeadas.
+ */
+function createCasualLegoCharacter({
+  role = 'player',
+  shirtColor = 0x3b82f6,
+  pantsColor = 0x334155,
+  hatColor = null
+} = {}) {
+  const root = new THREE.Group();
+
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.45 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.5 });
+
+  // Cadera redondeada
+  const hips = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.18, 20), pantsMat);
+  hips.position.y = 0.66;
+  root.add(hips);
+
+  // Piernas cilíndricas suaves con pies redondeados
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(-0.15, 0.62, 0);
+  const leftLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.115, 0.38, 8, 16), pantsMat);
+  leftLeg.position.y = -0.28;
+  leftLegPivot.add(leftLeg);
+  root.add(leftLegPivot);
+
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(0.15, 0.62, 0);
+  const rightLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.115, 0.38, 8, 16), pantsMat);
+  rightLeg.position.y = -0.28;
+  rightLegPivot.add(rightLeg);
+  root.add(rightLegPivot);
+
+  // Torso estilizado redondeado (cilindro suavizado con hombros curvos)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.33, 0.66, 22), shirtMat);
+  torso.position.y = 1.06;
+  const shoulders = new THREE.Mesh(new THREE.SphereGeometry(0.31, 20, 14), shirtMat);
+  shoulders.scale.set(1.08, 0.45, 0.72);
+  shoulders.position.y = 1.36;
+  root.add(torso, shoulders);
+
+  // Brazos redondeados tipo cápsula con manos curvas amarillas
+  const leftArmPivot = new THREE.Group();
+  leftArmPivot.position.set(-0.38, 1.32, 0);
+  const leftArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.34, 8, 14), shirtMat);
+  leftArm.position.y = -0.22;
+  const leftHand = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.032, 10, 16, Math.PI * 1.45), skinMat);
+  leftHand.position.set(0, -0.46, 0.03);
+  leftHand.rotation.x = Math.PI / 2;
+  leftArmPivot.add(leftArm, leftHand);
+  root.add(leftArmPivot);
+
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(0.38, 1.32, 0);
+  const rightArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.34, 8, 14), shirtMat);
+  rightArm.position.y = -0.22;
+  const rightHand = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.032, 10, 16, Math.PI * 1.45), skinMat);
+  rightHand.position.set(0, -0.46, 0.03);
+  rightHand.rotation.x = Math.PI / 2;
+  rightArmPivot.add(rightArm, rightHand);
+  root.add(rightArmPivot);
+
+  // Cuello y Cabeza cilíndrica amarilla con bordes suavizados y stud superior
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.15, 0.12, 18), skinMat);
+  neck.position.y = 1.46;
+  root.add(neck);
+
+  const faceTex = createLegoFaceTexture(role);
+  const headMat = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.32 });
+  const head = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.27, 0.44, 28), headMat);
+  head.position.y = 1.73;
+  head.rotation.y = -Math.PI / 2;
+
+  const headTopBevel = new THREE.Mesh(new THREE.SphereGeometry(0.27, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.4), skinMat);
+  headTopBevel.scale.y = 0.32;
+  headTopBevel.position.y = 1.94;
+
+  const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.11, 20), skinMat);
+  stud.position.y = 2.04;
+  root.add(head, headTopBevel, stud);
+
+  // Gorra opcional redondeada
+  if (hatColor !== null) {
+    const hatMat = new THREE.MeshStandardMaterial({ color: hatColor, roughness: 0.38 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.285, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), hatMat);
+    dome.position.y = 1.91;
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.04, 18), hatMat);
+    brim.scale.set(0.95, 1, 1.25);
+    brim.position.set(0, 1.92, 0.18);
+    root.add(dome, brim);
+  }
+
+  // Punto frontal donde se apilan las cajas
+  const carryAnchor = new THREE.Group();
+  carryAnchor.position.set(0, 1.02, 0.48);
+  root.add(carryAnchor);
+
+  enableShadows(root);
+
+  return {
+    mesh: root,
+    leftLegPivot,
+    rightLegPivot,
+    leftArmPivot,
+    rightArmPivot,
+    carryAnchor,
+    walkPhase: Math.random() * Math.PI * 2
+  };
+}
+
+function animateCharacter(fig, dt, isMoving, carryingCount = 0, swayX = 0) {
+  if (isMoving) {
+    fig.walkPhase += dt * 11.5;
+    const swing = Math.sin(fig.walkPhase) * 0.6;
+    fig.leftLegPivot.rotation.x = swing;
+    fig.rightLegPivot.rotation.x = -swing;
+
+    if (carryingCount > 0) {
+      fig.leftArmPivot.rotation.x = -1.1;
+      fig.rightArmPivot.rotation.x = -1.1;
+    } else {
+      fig.leftArmPivot.rotation.x = -swing * 0.65;
+      fig.rightArmPivot.rotation.x = swing * 0.65;
+    }
+  } else {
+    fig.leftLegPivot.rotation.x *= 0.82;
+    fig.rightLegPivot.rotation.x *= 0.82;
+    const targetArm = carryingCount > 0 ? -1.1 : 0;
+    fig.leftArmPivot.rotation.x += (targetArm - fig.leftArmPivot.rotation.x) * 0.2;
+    fig.rightArmPivot.rotation.x += (targetArm - fig.rightArmPivot.rotation.x) * 0.2;
+  }
+
+  fig.carryAnchor.rotation.z = THREE.MathUtils.lerp(fig.carryAnchor.rotation.z, swayX, 0.16);
+  fig.carryAnchor.rotation.x = isMoving ? Math.sin(fig.walkPhase * 2) * 0.035 : 0;
+}
+
+function createProductBoxMesh(lineId = 'grocery') {
+  const info = PRODUCT_LINES[lineId] || PRODUCT_LINES.grocery;
+  const group = new THREE.Group();
+
+  const boxMat = new THREE.MeshStandardMaterial({ color: info.color, roughness: 0.36 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.25, 0.32), boxMat);
+  group.add(body);
+
+  const tapeMat = new THREE.MeshStandardMaterial({ color: 0xfffdf9, roughness: 0.45 });
+  const tape = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.04, 0.09), tapeMat);
+  tape.position.y = 0.11;
+  group.add(tape);
+
+  enableShadows(group);
+  return group;
+}
+
+function createWarehouseShelf(lineId = 'grocery') {
+  const info = PRODUCT_LINES[lineId] || PRODUCT_LINES.grocery;
+  const group = new THREE.Group();
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0xb08358, roughness: 0.55 });
+  const headerMat = new THREE.MeshStandardMaterial({ color: info.color, roughness: 0.35 });
+
+  // Estantería baja y abierta para no obstruir la vista isométrica
+  const base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.16, 1.9), woodMat);
+  base.position.y = 0.08;
+  const midShelf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.09, 1.84), woodMat);
+  midShelf.position.y = 0.72;
+  const topShelf = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.14, 1.9), headerMat);
+  topShelf.position.y = 1.36;
+
+  // Postes laterales esbeltos
+  const postCoords = [
+    [-0.5, -0.88],
+    [0.5, -0.88],
+    [-0.5, 0.88],
+    [0.5, 0.88]
+  ];
+  postCoords.forEach(([px, pz]) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.38, 12), woodMat);
+    post.position.set(px, 0.69, pz);
+    group.add(post);
+  });
+
+  group.add(base, midShelf, topShelf);
+
+  // 8 cajas visibles apiladas
+  const boxSlots = [];
+  const slotPositions = [
+    [0, 0.28, -0.56],
+    [0, 0.28, -0.18],
+    [0, 0.28, 0.18],
+    [0, 0.28, 0.56],
+    [0, 0.89, -0.56],
+    [0, 0.89, -0.18],
+    [0, 0.89, 0.18],
+    [0, 0.89, 0.56]
+  ];
+  slotPositions.forEach(([x, y, z]) => {
+    const b = createProductBoxMesh(lineId);
+    b.rotation.y = Math.PI / 2;
+    b.position.set(x, y, z);
+    b.visible = false;
+    group.add(b);
+    boxSlots.push(b);
+  });
+
+  enableShadows(group);
+  return { mesh: group, boxSlots };
+}
+
+/**
+ * Mostrador limpio (azul claro #60a5fa y beige #f3e5d0) con etiqueta flotante ATENDIENDO / SIN CAJERO.
+ */
+function createCleanCounter(accentHex = 0x60a5fa) {
+  const group = new THREE.Group();
+
+  const beigeMat = new THREE.MeshStandardMaterial({ color: 0xf3e5d0, roughness: 0.42 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.35 });
+  const slateMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45 });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.88, 1.05), beigeMat);
+  base.position.y = 0.44;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.22, 1.09), accentMat);
+  band.position.y = 0.48;
+  const counterTop = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.1, 1.14), beigeMat);
+  counterTop.position.y = 0.92;
+
+  // Caja registradora compacta
+  const reg = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.24, 0.42), slateMat);
+  reg.position.set(0.62, 1.08, 0);
+  const screen = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.26, 0.06), accentMat);
+  screen.position.set(0.62, 1.28, -0.08);
+  screen.rotation.x = -0.22;
+
+  group.add(base, band, counterTop, reg, screen);
+
+  // Aro discreto en el suelo donde se para el cajero/jugador
+  const serviceRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.46, 0.62, 28),
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+  );
+  serviceRing.rotation.x = -Math.PI / 2;
+  serviceRing.position.set(0, 0.02, -1.1);
+  group.add(serviceRing);
+
+  // Etiqueta flotante de estado ("ATENDIENDO" / "SIN CAJERO")
+  const statusLabel = createFloatingStatusSprite();
+  statusLabel.sprite.position.set(0, 2.35, 0);
+  group.add(statusLabel.sprite);
+
+  // Pilas de cajas disponibles en el mostrador
+  const stockMeshes = [];
+  for (let i = 0; i < 10; i++) {
+    const b = createProductBoxMesh('grocery');
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    b.scale.setScalar(0.72);
+    b.position.set(-0.55 + col * 0.34, 1.07 + row * 0.2, 0);
+    b.visible = false;
+    group.add(b);
+    stockMeshes.push(b);
+  }
+
+  enableShadows(group);
+  return { mesh: group, stockMeshes, serviceRing, statusLabel };
+}
+
+/**
+ * Ventanilla de Auto-Servicio limpia mirando hacia la carretera diagonal inferior derecha.
+ */
+function createCleanDriveThru() {
+  const group = new THREE.Group();
+
+  const beigeMat = new THREE.MeshStandardMaterial({ color: 0xf3e5d0, roughness: 0.42 });
+  const blueMat = new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.35 });
+
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.88, 1.0), beigeMat);
+  desk.position.y = 0.44;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.22, 1.04), blueMat);
+  trim.position.y = 0.48;
+
+  const serviceRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.46, 0.62, 28),
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+  );
+  serviceRing.rotation.x = -Math.PI / 2;
+  serviceRing.position.set(0, 0.02, -1.05);
+
+  const statusLabel = createFloatingStatusSprite();
+  statusLabel.sprite.position.set(0, 2.35, 0);
+
+  group.add(desk, trim, serviceRing, statusLabel.sprite);
+
+  const stockMeshes = [];
+  for (let i = 0; i < 10; i++) {
+    const b = createProductBoxMesh('grocery');
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    b.scale.setScalar(0.72);
+    b.position.set(-0.4 + col * 0.36, 1.02 + row * 0.2, 0);
+    b.visible = false;
+    group.add(b);
+    stockMeshes.push(b);
+  }
+
+  enableShadows(group);
+  return { mesh: group, stockMeshes, serviceRing, statusLabel };
+}
+
+/**
+ * Auto amarillo redondeado estilo casual LEGO que circula por la carretera diagonal.
+ */
+function createRoundedYellowCar(bodyHex = 0xfacc15) {
+  const car = new THREE.Group();
+
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.28 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.15 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+  const hubMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 });
+  const bumperMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35 });
+
+  // Chasis redondeado
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.52, 3.2), bodyMat);
+  chassis.position.y = 0.52;
+
+  const hoodRound = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.88, 0.52, 20), bodyMat);
+  hoodRound.scale.set(1, 1, 0.55);
+  hoodRound.position.set(0, 0.52, 1.42);
+
+  const trunkRound = hoodRound.clone();
+  trunkRound.position.z = -1.42;
+
+  // Cabina curva
+  const cabin = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.82, 0.54, 22), glassMat);
+  cabin.scale.set(1.05, 1, 1.25);
+  cabin.position.set(0, 0.98, -0.1);
+
+  const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 0.12, 22), bodyMat);
+  roof.scale.set(1.05, 1, 1.25);
+  roof.position.set(0, 1.28, -0.1);
+
+  const bumperF = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.16, 0.18), bumperMat);
+  bumperF.position.set(0, 0.34, 1.72);
+  const bumperR = bumperF.clone();
+  bumperR.position.z = -1.72;
+
+  car.add(chassis, hoodRound, trunkRound, cabin, roof, bumperF, bumperR);
+
+  const wheels = [];
+  const wheelCoords = [
+    [-0.9, 0.34, 0.98],
+    [0.9, 0.34, 0.98],
+    [-0.9, 0.34, -0.98],
+    [0.9, 0.34, -0.98]
+  ];
+  wheelCoords.forEach(([x, y, z]) => {
+    const wGroup = new THREE.Group();
+    wGroup.position.set(x, y, z);
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 20), tireMat);
+    tire.rotation.z = Math.PI / 2;
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.26, 14), hubMat);
+    hub.rotation.z = Math.PI / 2;
+    wGroup.add(tire, hub);
+    car.add(wGroup);
+    wheels.push(wGroup);
+  });
+
+  enableShadows(car);
+  return { mesh: car, wheels };
+}
+
+/**
+ * Árboles redondeados low-poly sobre césped verde brillante (#6eb346).
+ */
+function createRoundedLowPolyTree(scale = 1) {
+  const group = new THREE.Group();
+  group.scale.setScalar(scale);
+
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8d5b3c, roughness: 0.75 });
+  const leafDark = new THREE.MeshStandardMaterial({ color: 0x4ca638, roughness: 0.65 });
+  const leafLight = new THREE.MeshStandardMaterial({ color: 0x65bd45, roughness: 0.6 });
+
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 1.35, 14), trunkMat);
+  trunk.position.y = 0.675;
+
+  const puff1 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.95, 1), leafDark);
+  puff1.position.set(0, 1.85, 0);
+  const puff2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.72, 1), leafLight);
+  puff2.position.set(0.45, 2.15, 0.35);
+  const puff3 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.68, 1), leafLight);
+  puff3.position.set(-0.42, 2.05, -0.3);
+
+  group.add(trunk, puff1, puff2, puff3);
+  enableShadows(group);
+  return group;
+}
+
+function createPatioTable(umbrellaColor = 0x3b82f6) {
+  const group = new THREE.Group();
+
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xfffdf9, roughness: 0.4 });
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4 });
+  const umbMat = new THREE.MeshStandardMaterial({ color: umbrellaColor, roughness: 0.45 });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.34, 0.72, 18), poleMat);
+  base.position.y = 0.36;
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.82, 0.1, 24), whiteMat);
+  top.position.y = 0.74;
+
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.15, 12), poleMat);
+  pole.position.y = 1.15;
+  const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.5, 12), umbMat);
+  canopy.position.y = 2.25;
+
+  const chair1 = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.42, 16), whiteMat);
+  chair1.position.set(-1.02, 0.21, 0);
+  const chair2 = chair1.clone();
+  chair2.position.set(1.02, 0.21, 0);
+
+  group.add(base, top, pole, canopy, chair1, chair2);
+  enableShadows(group);
+  return group;
+}
+
+function createDecorationProp(type) {
+  const group = new THREE.Group();
+
+  if (type === 'planter') {
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0xc95b49, roughness: 0.55 });
+    const bushMat = new THREE.MeshStandardMaterial({ color: 0x4ca638, roughness: 0.55 });
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.42, 0.65), boxMat);
+    box.position.y = 0.21;
+    const bush = new THREE.Mesh(new THREE.SphereGeometry(0.45, 16, 12), bushMat);
+    bush.scale.set(1.35, 0.65, 0.7);
+    bush.position.y = 0.48;
+    group.add(box, bush);
+
+    const colors = [0xf43f5e, 0xfacc15, 0x38bdf8];
+    colors.forEach((c, idx) => {
+      const f = new THREE.Mesh(
+        new THREE.SphereGeometry(0.11, 12, 10),
+        new THREE.MeshStandardMaterial({ color: c, roughness: 0.3 })
+      );
+      f.position.set(-0.34 + idx * 0.34, 0.68, 0);
+      group.add(f);
+    });
+  } else if (type === 'tree') {
+    return createRoundedLowPolyTree(1.05);
+  } else if (type === 'fountain') {
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    const waterMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15 });
+    const basin = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.4, 0.42, 24), stoneMat);
+    basin.position.y = 0.21;
+    const water = new THREE.Mesh(new THREE.CylinderGeometry(1.16, 1.16, 0.36, 24), waterMat);
+    water.position.y = 0.25;
+    const tier = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 1.15, 18), stoneMat);
+    tier.position.y = 0.65;
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.4, 0.24, 20), stoneMat);
+    bowl.position.y = 1.25;
+    group.add(basin, water, tier, bowl);
+  }
+
+  enableShadows(group);
+  return group;
+}
+
+function createCashStackMesh() {
+  const group = new THREE.Group();
+  const billMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.38 });
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.32 });
+
+  for (let i = 0; i < 3; i++) {
+    const bill = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.1, 0.3), billMat);
+    bill.position.y = 0.05 + i * 0.1;
+    bill.rotation.y = (i - 1) * 0.12;
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.105, 0.31), bandMat);
+    band.position.copy(bill.position);
+    band.rotation.copy(bill.rotation);
+    group.add(bill, band);
+  }
+
+  enableShadows(group);
+  return group;
+}
+
+// ============================================================================
+// 4. CONSTRUCCIÓN DEL MUNDO CONTINUO Y DISTRIBUCIÓN DE ZONAS
+// ============================================================================
+
+function buildWarmTycoonWorld(scene) {
+  const world = new THREE.Group();
+  scene.add(world);
+
+  // Césped verde brillante #6eb346
+  const grass = new THREE.Mesh(
+    new THREE.PlaneGeometry(140, 140),
+    new THREE.MeshStandardMaterial({ color: 0x6eb346, roughness: 0.85 })
+  );
+  grass.rotation.x = -Math.PI / 2;
+  grass.position.y = -0.04;
+  grass.receiveShadow = true;
+  world.add(grass);
+
+  // Carretera gris oscura con líneas blancas discontinuas en la diagonal inferior derecha
+  const roadTex = createDiagonalRoadTexture();
+  roadTex.repeat.set(1, 16);
+  const road = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.8, 90),
+    new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.78 })
+  );
+  road.rotation.x = -Math.PI / 2;
+  road.rotation.z = Math.PI / 4; // Diagonal inferior derecha
+  road.position.set(9.2, -0.01, 8.4);
+  road.receiveShadow = true;
+  world.add(road);
+
+  // Piso interior cálido color madera/arena clara #cfa980
+  const woodTex = createWarmWoodTexture();
+  function createWarmFloor(w, d, x, z) {
+    const t = woodTex.clone();
+    t.needsUpdate = true;
+    t.repeat.set(w / 3.2, d / 3.2);
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(w, 0.1, d),
+      new THREE.MeshStandardMaterial({ map: t, roughness: 0.52 })
+    );
+    mesh.position.set(x, 0.01, z);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  // Salón principal (x: -9.0 .. 7.4, z: -9.0 .. 8.0)
+  const mainFloor = createWarmFloor(16.4, 17.0, -0.8, -0.5);
+  world.add(mainFloor);
+
+  // Patio lateral derecho (se ilumina al expandir)
+  const patioFloor = createWarmFloor(5.4, 12.0, 10.0, -1.0);
+  patioFloor.visible = false;
+  world.add(patioFloor);
+
+  // Muros bajos color terracota/coral (#c95b49) que nunca bloquean la vista isométrica
+  const coralMat = new THREE.MeshStandardMaterial({ color: 0xc95b49, roughness: 0.48 });
+  const coralCapMat = new THREE.MeshStandardMaterial({ color: 0xd97362, roughness: 0.42 });
+
+  function createLowTerracottaWall(w, d, x, z) {
+    const g = new THREE.Group();
+    const h = 0.68;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), coralMat);
+    body.position.y = h / 2;
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.1, d + 0.08), coralCapMat);
+    cap.position.y = h + 0.05;
+    g.add(body, cap);
+    g.position.set(x, 0, z);
+    enableShadows(g);
+    world.add(g);
+    return g;
+  }
+
+  // Muros perimetrales bajos (abiertos en la entrada sur para clientes)
+  createLowTerracottaWall(16.6, 0.34, -0.8, -9.0); // Muro norte
+  createLowTerracottaWall(0.34, 17.0, -9.0, -0.5); // Muro oeste
+  createLowTerracottaWall(6.2, 0.34, -5.9, 8.0);   // Muro sur izquierdo
+  createLowTerracottaWall(3.8, 0.34, 2.2, 8.0);    // Muro sur derecho (deja entrada libre en x: -2.8..0.3)
+
+  // Muro este (desaparece al expandir hacia el patio derecho)
+  const eastLowWall = createLowTerracottaWall(0.34, 13.0, 7.4, -2.5);
+
+  // Cerca baja de madera azul (#3b78b8) separando el almacén izquierdo del área de ventas
+  const blueWoodMat = new THREE.MeshStandardMaterial({ color: 0x3b78b8, roughness: 0.45 });
+  function createBlueWoodFence(lengthZ, x, z) {
+    const fence = new THREE.Group();
+    const rail1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, lengthZ), blueWoodMat);
+    rail1.position.y = 0.34;
+    const rail2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, lengthZ), blueWoodMat);
+    rail2.position.y = 0.62;
+    fence.add(rail1, rail2);
+
+    const postCount = Math.max(2, Math.round(lengthZ / 1.4) + 1);
+    for (let i = 0; i < postCount; i++) {
+      const pz = -lengthZ / 2 + (i * lengthZ) / (postCount - 1);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.78, 14), blueWoodMat);
+      post.position.set(0, 0.39, pz);
+      fence.add(post);
+    }
+
+    fence.position.set(x, 0, z);
+    enableShadows(fence);
+    world.add(fence);
+    return fence;
+  }
+
+  // Cerca azul en x = -4.2 con pasos amplios arriba (z < -4.2) y abajo (z > 3.2)
+  createBlueWoodFence(7.4, -4.2, -0.5);
+
+  // Estanterías de Almacén en el lado izquierdo (x = -7.2)
+  const shelves = {
+    grocery: createWarehouseShelf('grocery'),
+    fruits: createWarehouseShelf('fruits'),
+    dairy: createWarehouseShelf('dairy'),
+    meat: createWarehouseShelf('meat'),
+    bakery: createWarehouseShelf('bakery')
+  };
+
+  shelves.grocery.mesh.position.set(-7.2, 0, -3.6);
+  shelves.fruits.mesh.position.set(-7.2, 0, -1.2);
+  shelves.fruits.mesh.visible = false;
+
+  shelves.dairy.mesh.position.set(-7.2, 0, 1.2);
+  shelves.dairy.mesh.visible = false;
+
+  shelves.meat.mesh.position.set(-4.6, 0, -5.2);
+  shelves.meat.mesh.rotation.y = Math.PI / 2;
+  shelves.meat.mesh.visible = false;
+
+  shelves.bakery.mesh.position.set(-1.8, 0, -5.2);
+  shelves.bakery.mesh.rotation.y = Math.PI / 2;
+  shelves.bakery.mesh.visible = false;
+
+  Object.values(shelves).forEach((s) => world.add(s.mesh));
+
+  // Mostradores de Ventas (Azul claro y Beige)
+  const counter1 = createCleanCounter(0x60a5fa);
+  counter1.mesh.position.set(-0.8, 0, -1.2);
+  world.add(counter1.mesh);
+
+  const counter2 = createCleanCounter(0x38bdf8);
+  counter2.mesh.position.set(3.2, 0, -1.2);
+  counter2.mesh.visible = false;
+  world.add(counter2.mesh);
+
+  // Ventanilla de Auto-Servicio orientada hacia la carretera diagonal inferior derecha
+  const driveThru1 = createCleanDriveThru();
+  driveThru1.mesh.position.set(5.4, 0, 4.6);
+  driveThru1.mesh.rotation.y = -Math.PI / 4;
+  world.add(driveThru1.mesh);
+
+  // Tapetes con borde verde para pilas de billetes
+  const cashMatTex = createCashMatTexture();
+  function createCashMatMesh(x, z) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.35, 1.35),
+      new THREE.MeshBasicMaterial({ map: cashMatTex, transparent: true, depthWrite: false })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, 0.065, z);
+    world.add(m);
+    return m;
+  }
+
+  const cashMatC1 = createCashMatMesh(1.1, -1.2);
+  const cashMatC2 = createCashMatMesh(5.1, -1.2);
+  cashMatC2.visible = false;
+  const cashMatDrive = createCashMatMesh(3.2, 4.8);
+
+  // Mesas funcionales en el Patio Lateral Derecho
+  const tables = [
+    { id: 'pad_table_1', mesh: createPatioTable(0x3b82f6), pos: new THREE.Vector3(10.0, 0, -4.8), occupant: null },
+    { id: 'pad_table_2', mesh: createPatioTable(0xf59e0b), pos: new THREE.Vector3(10.0, 0, -2.1), occupant: null },
+    { id: 'pad_table_3', mesh: createPatioTable(0x10b981), pos: new THREE.Vector3(10.0, 0, 0.6), occupant: null }
+  ];
+  tables.forEach((t) => {
+    t.mesh.position.copy(t.pos);
+    t.mesh.visible = false;
+    world.add(t.mesh);
+  });
+
+  // Decoración con bonificación de atractivo
+  const decorations = {
+    pad_deco_planter: createDecorationProp('planter'),
+    pad_deco_tree: createDecorationProp('tree'),
+    pad_deco_fountain: createDecorationProp('fountain')
+  };
+  decorations.pad_deco_planter.position.set(6.8, 0, 0.6);
+  decorations.pad_deco_tree.position.set(6.8, 0, -4.8);
+  decorations.pad_deco_fountain.position.set(10.0, 0, 3.3);
+  Object.values(decorations).forEach((d) => {
+    d.visible = false;
+    world.add(d);
+  });
+
+  // Árboles redondeados low-poly ambientales en el césped verde brillante
+  const ambientTreeCoords = [
+    [-12.5, -9.5, 1.1],
+    [-13.0, -1.5, 0.95],
+    [-12.2, 7.5, 1.15],
+    [-7.5, 11.5, 1.0],
+    [13.8, -8.5, 1.1],
+    [14.5, -1.0, 0.92],
+    [1.5, -12.2, 1.05],
+    [-5.5, -12.0, 0.95]
+  ];
+  ambientTreeCoords.forEach(([tx, tz, sc]) => {
+    const tree = createRoundedLowPolyTree(sc);
+    tree.position.set(tx, 0, tz);
+    world.add(tree);
+  });
+
+  function syncVisualState(levels) {
+    const hasEast = (levels.pad_exp_east || 0) > 0;
+    const hasPatio = (levels.pad_exp_terrace || 0) > 0;
+
+    eastLowWall.visible = !hasEast;
+    counter2.mesh.visible = hasEast;
+    cashMatC2.visible = hasEast;
+    patioFloor.visible = hasPatio;
+
+    shelves.fruits.mesh.visible = (levels.pad_prod_fruits || 0) > 0;
+    shelves.dairy.mesh.visible = (levels.pad_prod_dairy || 0) > 0;
+    shelves.meat.mesh.visible = (levels.pad_prod_meat || 0) > 0;
+    shelves.bakery.mesh.visible = (levels.pad_prod_bakery || 0) > 0;
+
+    tables.forEach((t) => {
+      t.mesh.visible = (levels[t.id] || 0) > 0;
+    });
+
+    Object.entries(decorations).forEach(([padId, mesh]) => {
+      mesh.visible = (levels[padId] || 0) > 0;
+    });
+  }
+
+  return {
+    shelves,
+    counter1,
+    counter2,
+    driveThru1,
+    tables,
+    syncVisualState
+  };
+}
+
+// ============================================================================
+// 5. MOTOR PRINCIPAL DEL JUEGO
+// ============================================================================
+
+class SuperMartTycoonGame {
+  constructor() {
+    this.sound = new SoundEngine();
+    this.paused = false;
+    this.state = this.loadState();
+
+    // Escena luminosa y cálida
+    this.container = document.getElementById('game-container');
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xbfe3f7);
+    this.scene.fog = new THREE.FogExp2(0xbfe3f7, 0.0075);
+
+    this.camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 160);
+    this.zoomLevel = 1.0;
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    this.container.appendChild(this.renderer.domElement);
+
+    this.setupLighting();
+    this.world = buildWarmTycoonWorld(this.scene);
+
+    // Inventario de estanterías
+    this.shelfStock = { grocery: 5, fruits: 0, dairy: 0, meat: 0, bakery: 0 };
+    this.shelfTimers = { grocery: 0, fruits: 0, dairy: 0, meat: 0, bakery: 0 };
+
+    // Estaciones de atención (requieren jugador o empleado presente)
+    this.stations = {
+      counter1: {
+        id: 'counter1',
+        stock: ['grocery', 'grocery'],
+        maxStock: 10,
+        servicePos: new THREE.Vector3(-0.8, 0, -2.3),
+        dropPos: new THREE.Vector3(-0.8, 0, -2.3),
+        cashPos: new THREE.Vector3(1.1, 0, -1.2),
+        queueOrigin: new THREE.Vector3(-0.8, 0, 0.25),
+        queueStep: new THREE.Vector3(0, 0, 1.15),
+        queue: [],
+        serveProgress: 0,
+        visual: this.world.counter1
+      },
+      counter2: {
+        id: 'counter2',
+        stock: [],
+        maxStock: 10,
+        servicePos: new THREE.Vector3(3.2, 0, -2.3),
+        dropPos: new THREE.Vector3(3.2, 0, -2.3),
+        cashPos: new THREE.Vector3(5.1, 0, -1.2),
+        queueOrigin: new THREE.Vector3(3.2, 0, 0.25),
+        queueStep: new THREE.Vector3(0, 0, 1.15),
+        queue: [],
+        serveProgress: 0,
+        visual: this.world.counter2
+      },
+      drive1: {
+        id: 'drive1',
+        stock: ['grocery', 'grocery'],
+        maxStock: 10,
+        servicePos: new THREE.Vector3(4.65, 0, 3.85),
+        dropPos: new THREE.Vector3(4.65, 0, 3.85),
+        cashPos: new THREE.Vector3(3.2, 0, 4.8),
+        carStopPos: new THREE.Vector3(7.9, 0, 7.1),
+        car: null,
+        serveProgress: 0,
+        visual: this.world.driveThru1
+      }
+    };
+
+    // Jugador Minifigura LEGO casual
+    this.player = {
+      fig: createCasualLegoCharacter({
+        role: 'player',
+        shirtColor: 0x3b82f6,
+        pantsColor: 0x1e293b,
+        hatColor: 0xef4444
+      }),
+      pos: new THREE.Vector3(-1.2, 0, 2.2),
+      vel: new THREE.Vector3(),
+      carriedBoxes: [],
+      carriedMeshes: [],
+      pickupCooldown: 0,
+      dropCooldown: 0
+    };
+    this.player.fig.mesh.position.copy(this.player.pos);
+    this.scene.add(this.player.fig.mesh);
+
+    this.staffEntities = [];
+    this.customers = [];
+    this.cars = [];
+    this.cashPiles = [];
+    this.particles = [];
+
+    this.customerSpawnTimer = 1.4;
+    this.carSpawnTimer = 2.8;
+    this.autoSaveTimer = 0;
+
+    // Casillas del suelo con retardo de activación de 0.7s
+    this.padObjects = [];
+    this.activePadId = null;
+    this.padStandTimer = 0;
+    this.initFloorPads();
+
+    this.world.syncVisualState(this.state.levels);
+    this.syncStaffEntities();
+    this.currentStage = this.computeStage();
+
+    this.keys = {};
+    this.joyVec = new THREE.Vector2(0, 0);
+    this.bindUIAndInput();
+    this.updateHUD();
+
+    this.clock = new THREE.Clock();
+    this.animate = this.animate.bind(this);
+    requestAnimationFrame(this.animate);
+  }
+
+  loadState() {
+    const fallback = { money: 160, totalInvested: 0, levels: {}, padPaid: {} };
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return {
+        money: typeof parsed.money === 'number' ? parsed.money : 160,
+        totalInvested: typeof parsed.totalInvested === 'number' ? parsed.totalInvested : 0,
+        levels: parsed.levels || {},
+        padPaid: parsed.padPaid || {}
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  saveState() {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(this.state));
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }
+
+  resetGame() {
+    localStorage.removeItem(SAVE_KEY);
+    window.location.reload();
+  }
+
+  setupLighting() {
+    const hemi = new THREE.HemisphereLight(0xfffdf5, 0x6eb346, 0.82);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfffbeb, 1.3);
+    sun.position.set(14, 24, 16);
+    sun.castShadow = true;
+    sun.shadow.mapSize.width = 2048;
+    sun.shadow.mapSize.height = 2048;
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 70;
+    const d = 20;
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    sun.shadow.bias = -0.0005;
+    this.scene.add(sun);
+  }
+
+  initFloorPads() {
+    const geo = new THREE.PlaneGeometry(1.85, 1.85);
+    FLOOR_PADS.forEach((def) => {
+      const { texture, update } = createCompactFloorMatTexture();
+      const mat = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(def.x, 0.075, def.z);
+      this.scene.add(mesh);
+
+      this.padObjects.push({ def, mesh, updateTexture: update });
+    });
+    this.refreshAllPads();
+  }
+
+  isPadUnlocked(def) {
+    if (!def.requires) return true;
+    return (this.state.levels[def.requires] || 0) > 0;
+  }
+
+  refreshAllPads() {
+    this.padObjects.forEach((padObj) => {
+      const { def, mesh, updateTexture } = padObj;
+      const unlocked = this.isPadUnlocked(def);
+      mesh.visible = unlocked;
+      if (!unlocked) return;
+
+      const lvl = this.state.levels[def.id] || 0;
+      const isMaxed = lvl >= def.maxLevel;
+      const cost = getPadCost(def, lvl);
+      const paid = this.state.padPaid[def.id] || 0;
+      const remaining = Math.max(0, cost - paid);
+
+      const isStandingHere = this.activePadId === def.id;
+      const chargeRatio = isStandingHere ? Math.min(1, this.padStandTimer / ACTIVATION_DELAY) : 0;
+      const payRatio = cost > 0 ? paid / cost : 1;
+
+      updateTexture({
+        category: def.category,
+        icon: def.icon,
+        title: def.title,
+        costText: `$${remaining.toLocaleString('es-MX')}`,
+        chargeRatio,
+        payRatio,
+        isMaxed,
+        canAfford: this.state.money >= remaining
+      });
+    });
+  }
+
+  getAttractivenessMultiplier() {
+    const p1 = this.state.levels.pad_deco_planter || 0;
+    const t1 = this.state.levels.pad_deco_tree || 0;
+    const f1 = this.state.levels.pad_deco_fountain || 0;
+    const tablesCount =
+      (this.state.levels.pad_table_1 || 0) +
+      (this.state.levels.pad_table_2 || 0) +
+      (this.state.levels.pad_table_3 || 0);
+
+    const bonusPct = p1 * 14 + t1 * 18 + f1 * 28 + tablesCount * 10;
+    return 1 + bonusPct / 100;
+  }
+
+  getPlayerMaxCarry() {
+    return 4 + (this.state.levels.pad_cap || 0) * 3;
+  }
+
+  getPlayerSpeed() {
+    return 6.2 * (1 + (this.state.levels.pad_spd || 0) * 0.12);
+  }
+
+  computeStage() {
+    let chosen = BUSINESS_STAGES[0];
+    for (const st of BUSINESS_STAGES) {
+      if (this.state.totalInvested >= st.minInvested) chosen = st;
+    }
+    return chosen;
+  }
+
+  getActiveStaffCount() {
+    const ids = [
+      'pad_hire_cashier1',
+      'pad_hire_stocker1',
+      'pad_hire_drive1',
+      'pad_hire_cashier2',
+      'pad_hire_stocker2'
+    ];
+    return ids.reduce((acc, id) => acc + ((this.state.levels[id] || 0) > 0 ? 1 : 0), 0);
+  }
+
+  syncStaffEntities() {
     const defs = [
-      { key: 'shelfCap', title: 'ESTANTERÍAS +CAP', color: '#2f6fb3', x: -5.6, z: -4.6 },
-      { key: 'counterSpeed', title: 'CAJA RÁPIDA', color: '#22a04b', x: -1.4, z: -4.6 },
-      { key: 'driveThru', title: 'AUTO-SERVICIO', color: '#2f6fb3', x: 2.8, z: -4.6 },
-      { key: 'staffCount', title: 'CONTRATAR EMPLEADO', color: '#22a04b', x: -7.8, z: 5.3 },
-      { key: 'expansion', title: 'EXPANDIR TERRENO', color: '#d98218', x: 10.6, z: -3.5 },
-      { key: 'tables', title: 'MESAS +PROPINAS', color: '#7b4cc4', x: 10.6, z: 0.5 },
-      { key: 'decor', title: 'DECORACIÓN +ATRAC', color: '#d98218', x: 10.6, z: 4.5 }
+      { id: 'pad_hire_cashier1', role: 'cashier', station: 'counter1', shirt: 0x22c55e, hat: 0x15803d, home: new THREE.Vector3(-0.8, 0, -2.3) },
+      { id: 'pad_hire_cashier2', role: 'cashier', station: 'counter2', shirt: 0x22c55e, hat: 0x15803d, home: new THREE.Vector3(3.2, 0, -2.3) },
+      { id: 'pad_hire_drive1', role: 'drive', station: 'drive1', shirt: 0xf59e0b, hat: 0xb45309, home: new THREE.Vector3(4.65, 0, 3.85) },
+      { id: 'pad_hire_stocker1', role: 'stocker', shirt: 0x0ea5e9, hat: 0x0369a1, home: new THREE.Vector3(-5.6, 0, -3.6) },
+      { id: 'pad_hire_stocker2', role: 'stocker', shirt: 0x8b5cf6, hat: 0x5b21b6, home: new THREE.Vector3(-5.6, 0, 1.2) }
     ];
 
     defs.forEach((d) => {
-      const group = new THREE.Group();
-      group.position.set(d.x, 0.09, d.z);
-
-      const mat = new THREE.MeshBasicMaterial({ map: this.createPadTexture(d.title, '$0', d.color) });
-      const plane = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 1.25), mat);
-      plane.rotation.x = -Math.PI / 2;
-      group.add(plane);
-
-      // Barra circular de progreso de 0.7s encima de la casilla
-      const ringBg = new THREE.Mesh(
-        new THREE.RingGeometry(0.34, 0.45, 28),
-        new THREE.MeshBasicMaterial({ color: 0x1d2126, transparent: true, opacity: 0.25, side: THREE.DoubleSide })
-      );
-      ringBg.rotation.x = -Math.PI / 2;
-      ringBg.position.y = 0.03;
-      group.add(ringBg);
-
-      const ringFill = new THREE.Mesh(
-        new THREE.RingGeometry(0.34, 0.45, 28, 1, 0, 0.001),
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(d.color), side: THREE.DoubleSide })
-      );
-      ringFill.rotation.x = -Math.PI / 2;
-      ringFill.position.y = 0.04;
-      ringFill.visible = false;
-      group.add(ringFill);
-
-      // Las casillas laterales derechas aparecen al expandir el terreno
-      if (d.x > 9) {
-        group.visible = false;
+      const lvl = this.state.levels[d.id] || 0;
+      const exists = this.staffEntities.find((s) => s.id === d.id);
+      if (lvl > 0 && !exists) {
+        const fig = createCasualLegoCharacter({
+          role: 'staff',
+          shirtColor: d.shirt,
+          pantsColor: 0x334155,
+          hatColor: d.hat
+        });
+        fig.mesh.position.copy(d.home);
+        this.scene.add(fig.mesh);
+        this.staffEntities.push({
+          ...d,
+          fig,
+          pos: d.home.clone(),
+          carriedBoxes: [],
+          carriedMeshes: []
+        });
       }
-
-      this.scene.add(group);
-      this.floorPads.push({
-        ...d,
-        group,
-        plane,
-        ringFill
-      });
-    });
-
-    this.refreshPadLabels();
-  }
-
-  refreshPadLabels() {
-    for (const pad of this.floorPads) {
-      if (pad.key === 'driveThru' && this.save.upgrades.driveThru > 0) {
-        pad.plane.material.map = this.createPadTexture('AUTO-SERVICIO', 'ACTIVO', pad.color);
-      } else {
-        const lvl = this.save.upgrades[pad.key] || 0;
-        const cost = getUpgradeCost(pad.key, lvl);
-        pad.plane.material.map = this.createPadTexture(pad.title, `$${cost.toLocaleString('en-US')}`, pad.color);
-      }
-      pad.plane.material.needsUpdate = true;
-    }
-  }
-
-  buildLegoCharacter(shirtColor, hasHat = false) {
-    const root = new THREE.Group();
-
-    const legMat = new THREE.MeshStandardMaterial({ color: 0x2c4c7e, roughness: 0.6 });
-    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.44, 0.26), legMat);
-    legL.position.set(-0.14, 0.22, 0);
-    legL.castShadow = true;
-
-    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.44, 0.26), legMat);
-    legR.position.set(0.14, 0.22, 0);
-    legR.castShadow = true;
-
-    const torso = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.32, 0.56, 14),
-      new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.5 })
-    );
-    torso.position.y = 0.7;
-    torso.castShadow = true;
-
-    const armMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.5 });
-    const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.46, 10), armMat);
-    armL.position.set(-0.38, 0.72, 0);
-    armL.rotation.z = 0.15;
-    armL.castShadow = true;
-
-    const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.46, 10), armMat);
-    armR.position.set(0.38, 0.72, 0);
-    armR.rotation.z = -0.15;
-    armR.castShadow = true;
-
-    // Cabeza cilíndrica amarilla con rostro expresivo en canvas y stud superior
-    const headCanvas = document.createElement('canvas');
-    headCanvas.width = 256;
-    headCanvas.height = 128;
-    const hctx = headCanvas.getContext('2d');
-    hctx.fillStyle = '#ffd230';
-    hctx.fillRect(0, 0, 256, 128);
-    // Ojos y sonrisa
-    hctx.fillStyle = '#1b1e24';
-    hctx.beginPath();
-    hctx.arc(92, 56, 9, 0, Math.PI * 2);
-    hctx.arc(164, 56, 9, 0, Math.PI * 2);
-    hctx.fill();
-    hctx.lineWidth = 6;
-    hctx.lineCap = 'round';
-    hctx.beginPath();
-    hctx.arc(128, 66, 26, 0.15 * Math.PI, 0.85 * Math.PI);
-    hctx.stroke();
-
-    const headTex = new THREE.CanvasTexture(headCanvas);
-    headTex.colorSpace = THREE.SRGBColorSpace;
-    const head = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.27, 0.27, 0.44, 18),
-      new THREE.MeshStandardMaterial({ map: headTex, roughness: 0.4 })
-    );
-    head.position.y = 1.22;
-    head.castShadow = true;
-
-    const stud = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.11, 0.08, 14),
-      new THREE.MeshStandardMaterial({ color: 0xffd230, roughness: 0.4 })
-    );
-    stud.position.y = 1.48;
-    stud.castShadow = true;
-
-    const carryAnchor = new THREE.Group();
-    carryAnchor.position.set(0, 1.02, 0.36);
-
-    root.add(legL, legR, torso, armL, armR, head, stud, carryAnchor);
-
-    if (hasHat) {
-      const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.29, 0.3, 0.14, 16),
-        new THREE.MeshStandardMaterial({ color: 0x22a04b, roughness: 0.5 })
-      );
-      cap.position.y = 1.44;
-      root.add(cap);
-    }
-
-    return { root, legL, legR, armL, armR, carryAnchor };
-  }
-
-  buildPlayer() {
-    const rig = this.buildLegoCharacter(0xe6513a, false);
-    rig.root.position.set(0.2, 0.08, 2.2);
-    this.scene.add(rig.root);
-
-    this.player = {
-      group: rig.root,
-      rig,
-      speed: 6.4,
-      carriedItem: null, // { product, mesh }
-      walkPhase: 0
-    };
-  }
-
-  syncWorldToSave() {
-    // Capacidad de estanterías
-    const extraCap = this.save.upgrades.shelfCap * 2;
-    this.shelfStacks.forEach((st) => {
-      st.maxCount = 6 + extraCap;
-      st.count = Math.min(st.maxCount, Math.max(st.count, 3));
-      this.rebuildShelfVisual(st);
-    });
-
-    // Auto-servicio
-    const driveCounter = this.counters.find((c) => c.isDriveThru);
-    if (driveCounter && this.save.upgrades.driveThru > 0) {
-      driveCounter.unlocked = true;
-      driveCounter.group.visible = true;
-    }
-
-    // Expansión lateral derecha
-    const expanded = this.save.upgrades.expansion > 0;
-    this.extensionFloorMesh.visible = expanded;
-    this.rightWall.position.x = expanded ? 16.0 : 8.5;
-    this.floorPads.forEach((pad) => {
-      if (pad.x > 9) pad.group.visible = expanded;
-    });
-
-    // Empleados
-    const targetStaff = this.save.upgrades.staffCount;
-    while (this.staffMembers.length < targetStaff) {
-      const idx = this.staffMembers.length;
-      const rig = this.buildLegoCharacter(0x2f6fb3, true);
-      rig.root.position.set(-2.2 + idx * 1.2, 0.08, 1.5);
-      this.scene.add(rig.root);
-      this.staffMembers.push({
-        group: rig.root,
-        rig,
-        state: 'IDLE', // IDLE, TO_SHELF, TO_COUNTER
-        targetPos: null,
-        carriedItem: null,
-        speed: 5.2,
-        walkPhase: Math.random() * 6
-      });
-    }
-
-    // Mesas funcionales con propinas extra
-    const targetTables = this.save.upgrades.tables;
-    while (this.tableSpots.length < targetTables) {
-      const idx = this.tableSpots.length;
-      const tx = 11.4;
-      const tz = -1.6 + (idx % 3) * 2.2;
-      const tableGroup = new THREE.Group();
-      tableGroup.position.set(tx, 0.08, tz);
-
-      const top = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.68, 0.68, 0.1, 16),
-        new THREE.MeshStandardMaterial({ color: 0xf7efe2, roughness: 0.5 })
-      );
-      top.position.y = 0.72;
-      top.castShadow = true;
-
-      const leg = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.1, 0.14, 0.7, 10),
-        new THREE.MeshStandardMaterial({ color: 0x5c636e, roughness: 0.6 })
-      );
-      leg.position.y = 0.35;
-      leg.castShadow = true;
-
-      tableGroup.add(top, leg);
-      this.scene.add(tableGroup);
-
-      this.tableSpots.push({
-        x: tx,
-        z: tz,
-        occupiedBy: null
-      });
-    }
-
-    // Decoración con bonificación de atractivo
-    const targetDecor = this.save.upgrades.decor;
-    while (this.decorProps.length < targetDecor) {
-      const idx = this.decorProps.length;
-      const dx = 13.6;
-      const dz = -2.2 + (idx % 4) * 2.0;
-      const plant = new THREE.Group();
-      plant.position.set(dx, 0.08, dz);
-
-      const pot = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.36, 0.28, 0.45, 12),
-        new THREE.MeshStandardMaterial({ color: 0xc95b49, roughness: 0.6 })
-      );
-      pot.position.y = 0.225;
-      pot.castShadow = true;
-
-      const bush = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.55, 1),
-        new THREE.MeshStandardMaterial({ color: 0x3fa34d, roughness: 0.7 })
-      );
-      bush.position.y = 0.72;
-      bush.castShadow = true;
-
-      plant.add(pot, bush);
-      this.scene.add(plant);
-      this.decorProps.push(plant);
-    }
-
-    this.refreshPadLabels();
-  }
-
-  getAppealMultiplier() {
-    const stageBonus = (computeStage(this.save.totalEarned).minCash > 0 ? 0.1 : 0);
-    const mult = 1 + this.save.upgrades.decor * 0.2 + this.save.upgrades.tables * 0.1 + stageBonus;
-    return Number(mult.toFixed(1));
-  }
-
-  showToast(message) {
-    const banner = document.getElementById('toast-banner');
-    if (!banner) return;
-    banner.textContent = message;
-    banner.classList.add('visible');
-    clearTimeout(this.toastTimeout);
-    this.toastTimeout = setTimeout(() => {
-      banner.classList.remove('visible');
-    }, 2400);
-  }
-
-  updateHUD() {
-    const stage = computeStage(this.save.totalEarned);
-    document.getElementById('hud-cash').textContent = `$${Math.floor(this.save.cash).toLocaleString('en-US')}`;
-    document.getElementById('hud-stage').textContent = stage.name;
-    document.getElementById('hud-appeal').textContent = `${this.getAppealMultiplier().toFixed(1)}x`;
-    document.getElementById('hud-staff').textContent = String(this.save.upgrades.staffCount);
-    document.getElementById('mute-icon').textContent = this.save.muted ? '🔇' : '🔊';
-  }
-
-  spawnCashPile(amount, nearPos) {
-    const pile = new THREE.Group();
-    const jitterX = (Math.random() - 0.5) * 0.75;
-    const jitterZ = (Math.random() - 0.5) * 0.75;
-    pile.position.set(nearPos.x + jitterX, 0.11, nearPos.z + jitterZ);
-
-    const billMat = new THREE.MeshStandardMaterial({ color: 0x29a34c, roughness: 0.45 });
-    for (let i = 0; i < 3; i++) {
-      const bill = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.07, 0.24), billMat);
-      bill.position.set((i - 1) * 0.05, i * 0.075, (i % 2 === 0 ? 0.04 : -0.04));
-      bill.rotation.y = (i - 1) * 0.25;
-      bill.castShadow = true;
-      pile.add(bill);
-    }
-
-    this.scene.add(pile);
-    this.cashPiles.push({ group: pile, amount });
-  }
-
-  spawnCustomer() {
-    const stage = computeStage(this.save.totalEarned);
-    if (this.customers.length >= stage.maxCustomers) return;
-
-    const availableStacks = this.shelfStacks.filter((s) => s.count > 0);
-    if (availableStacks.length === 0) return;
-
-    const targetStack = availableStacks[Math.floor(Math.random() * availableStacks.length)];
-    const shirtColors = [0x9b59b6, 0xe67e22, 0x16a085, 0xd35400, 0x2980b9];
-    const rig = this.buildLegoCharacter(shirtColors[Math.floor(Math.random() * shirtColors.length)], false);
-    rig.root.position.set(0, 0.08, 8.8);
-    this.scene.add(rig.root);
-
-    const bubble = this.createStatusBadge(targetStack.product.label.toUpperCase(), '#2f6fb3');
-    bubble.position.set(0, 2.0, 0);
-    rig.root.add(bubble);
-
-    this.customers.push({
-      group: rig.root,
-      rig,
-      bubble,
-      state: 'TO_SHELF', // TO_SHELF, TO_TABLE, TO_COUNTER, WAITING_COUNTER, LEAVING
-      targetStack,
-      targetCounter: null,
-      targetTable: null,
-      tableTimer: 0,
-      hasTip: false,
-      itemProduct: null,
-      speed: 3.6 + Math.random() * 0.7,
-      walkPhase: Math.random() * 6
     });
   }
 
-  spawnCar() {
-    const carGroup = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf4c430, roughness: 0.4 });
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.58, 1.15), bodyMat);
-    chassis.position.y = 0.42;
-    chassis.castShadow = true;
-
-    const cabin = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 0.44, 0.98),
-      new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.25 })
-    );
-    cabin.position.set(-0.1, 0.88, 0);
-    cabin.castShadow = true;
-
-    carGroup.add(chassis, cabin);
-
-    const wheelGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.16, 12);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x22252a, roughness: 0.8 });
-    [
-      [-0.65, 0.24, 0.58],
-      [0.65, 0.24, 0.58],
-      [-0.65, 0.24, -0.58],
-      [0.65, 0.24, -0.58]
-    ].forEach(([wx, wy, wz]) => {
-      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
-      wheel.rotation.x = Math.PI / 2;
-      wheel.position.set(wx, wy, wz);
-      carGroup.add(wheel);
+  bindUIAndInput() {
+    window.addEventListener('keydown', (e) => {
+      this.keys[e.code] = true;
+      this.sound.ensureContext();
+    });
+    window.addEventListener('keyup', (e) => {
+      this.keys[e.code] = false;
     });
 
-    carGroup.position.set(22, 0.04, 18);
-    carGroup.rotation.y = -Math.PI / 5;
-    this.scene.add(carGroup);
-
-    this.cars.push({
-      group: carGroup,
-      vx: -7.5,
-      vz: 5.4
-    });
-  }
-
-  updatePlayer(dt) {
-    let moveX = this.joystickVec.x;
-    let moveZ = this.joystickVec.z;
-
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveZ -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveZ += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveX -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveX += 1;
-
-    const len = Math.hypot(moveX, moveZ);
-    if (len > 1) {
-      moveX /= len;
-      moveZ /= len;
-    }
-
-    const pos = this.player.group.position;
-    if (len > 0.05) {
-      pos.x += moveX * this.player.speed * dt;
-      pos.z += moveZ * this.player.speed * dt;
-      this.player.group.rotation.y = Math.atan2(moveX, moveZ);
-      this.player.walkPhase += dt * 11;
-      const swing = Math.sin(this.player.walkPhase) * 0.55;
-      this.player.rig.legL.rotation.x = swing;
-      this.player.rig.legR.rotation.x = -swing;
-      this.player.rig.armL.rotation.x = -swing * 0.7;
-      this.player.rig.armR.rotation.x = swing * 0.7;
-    } else {
-      this.player.rig.legL.rotation.x *= 0.8;
-      this.player.rig.legR.rotation.x *= 0.8;
-      this.player.rig.armL.rotation.x *= 0.8;
-      this.player.rig.armR.rotation.x *= 0.8;
-    }
-
-    // Límites del mapa
-    const maxX = this.save.upgrades.expansion > 0 ? 15.2 : 7.8;
-    pos.x = Math.max(-8.8, Math.min(maxX, pos.x));
-    pos.z = Math.max(-5.1, Math.min(7.5, pos.z));
-
-    // Recoger caja de almacén si no lleva nada
-    if (!this.player.carriedItem) {
-      for (const box of this.warehouseBoxes) {
-        if (!box.available) continue;
-        if (pos.distanceTo(box.mesh.position) < 1.35) {
-          box.available = false;
-          box.respawnTimer = 2.4;
-          box.mesh.visible = false;
-
-          const carriedMesh = new THREE.Mesh(
-            new THREE.BoxGeometry(0.46, 0.36, 0.46),
-            new THREE.MeshStandardMaterial({ color: box.product.color, roughness: 0.45 })
-          );
-          carriedMesh.castShadow = true;
-          this.player.rig.carryAnchor.add(carriedMesh);
-          this.player.carriedItem = { product: box.product, mesh: carriedMesh };
-          this.audio.playPickup();
-          break;
-        }
-      }
-    } else {
-      // Reabastecer góndola compatible
-      for (const st of this.shelfStacks) {
-        if (st.product.id !== this.player.carriedItem.product.id) continue;
-        if (st.count >= st.maxCount) continue;
-        const dist = Math.hypot(pos.x - st.x, pos.z - st.z);
-        if (dist < 1.85) {
-          st.count += 1;
-          this.rebuildShelfVisual(st);
-          this.player.rig.carryAnchor.remove(this.player.carriedItem.mesh);
-          this.player.carriedItem = null;
-          this.audio.playStock();
-          break;
-        }
-      }
-    }
-
-    // Recoger billetes caídos
-    for (let i = this.cashPiles.length - 1; i >= 0; i--) {
-      const pile = this.cashPiles[i];
-      if (Math.hypot(pos.x - pile.group.position.x, pos.z - pile.group.position.z) < 1.45) {
-        this.save.cash += pile.amount;
-        this.save.totalEarned += pile.amount;
-        this.scene.remove(pile.group);
-        this.cashPiles.splice(i, 1);
-        this.audio.playCashCollect();
-        this.updateHUD();
-        writeSave(this.save);
-      }
-    }
-
-    // Evaluar casillas de mejora con retardo de 0.7s para evitar compras accidentales
-    let hoveredPad = null;
-    for (const pad of this.floorPads) {
-      if (!pad.group.visible) continue;
-      if (Math.hypot(pos.x - pad.x, pos.z - pad.z) < 1.1) {
-        hoveredPad = pad;
-        break;
-      }
-    }
-
-    if (hoveredPad) {
-      if (!this.activePadProgress || this.activePadProgress.pad !== hoveredPad) {
-        this.activePadProgress = { pad: hoveredPad, elapsed: 0, required: 0.7 };
-      } else {
-        this.activePadProgress.elapsed += dt;
-      }
-
-      const ratio = Math.min(1, this.activePadProgress.elapsed / this.activePadProgress.required);
-      hoveredPad.ringFill.visible = true;
-      hoveredPad.ringFill.scale.setScalar(0.85 + ratio * 0.25);
-
-      if (this.activePadProgress.elapsed >= this.activePadProgress.required) {
-        this.triggerPadPurchase(hoveredPad);
-        this.activePadProgress = null;
-        hoveredPad.ringFill.visible = false;
-      }
-    } else if (this.activePadProgress) {
-      this.activePadProgress.pad.ringFill.visible = false;
-      this.activePadProgress = null;
-    }
-  }
-
-  triggerPadPurchase(pad) {
-    if (pad.key === 'driveThru' && this.save.upgrades.driveThru > 0) {
-      this.showToast('La ventanilla de auto-servicio ya está activa');
-      return;
-    }
-
-    const currentLevel = this.save.upgrades[pad.key] || 0;
-    const cost = getUpgradeCost(pad.key, currentLevel);
-
-    if (this.save.cash < cost) {
-      this.audio.playError();
-      this.showToast(`Fondos insuficientes ($${cost.toLocaleString('en-US')} necesarios)`);
-      return;
-    }
-
-    this.save.cash -= cost;
-    this.save.upgrades[pad.key] = currentLevel + 1;
-    this.syncWorldToSave();
-    this.audio.playUpgrade();
-    this.updateHUD();
-    writeSave(this.save);
-    this.showToast(`¡Mejora aplicada: ${pad.title}!`);
-  }
-
-  updateStaff(dt) {
-    for (const emp of this.staffMembers) {
-      const pos = emp.group.position;
-      if (emp.state === 'IDLE') {
-        if (!emp.carriedItem) {
-          const stackNeedingStock = this.shelfStacks.find((s) => s.count < 2);
-          if (stackNeedingStock) {
-            emp.targetStack = stackNeedingStock;
-            emp.state = 'TO_SHELF';
-          }
-        }
-      } else if (emp.state === 'TO_SHELF' && emp.targetStack) {
-        const tx = emp.targetStack.x - 1.1;
-        const tz = emp.targetStack.z;
-        const dx = tx - pos.x;
-        const dz = tz - pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.25) {
-          pos.x += (dx / dist) * emp.speed * dt;
-          pos.z += (dz / dist) * emp.speed * dt;
-          emp.group.rotation.y = Math.atan2(dx, dz);
-          emp.walkPhase += dt * 10;
-          emp.rig.legL.rotation.x = Math.sin(emp.walkPhase) * 0.45;
-          emp.rig.legR.rotation.x = -Math.sin(emp.walkPhase) * 0.45;
-        } else {
-          emp.targetStack.count = Math.min(emp.targetStack.maxCount, emp.targetStack.count + 2);
-          this.rebuildShelfVisual(emp.targetStack);
-          emp.targetStack = null;
-          emp.state = 'IDLE';
-        }
-      }
-    }
-  }
-
-  isCounterStaffed(counter) {
-    const pPos = this.player.group.position;
-    if (Math.hypot(pPos.x - counter.x, pPos.z - counter.z) < 2.5) {
-      return true;
-    }
-    return this.staffMembers.some(
-      (s) => Math.hypot(s.group.position.x - counter.x, s.group.position.z - counter.z) < 2.5
-    );
-  }
-
-  updateCustomers(dt) {
-    const speedMult = 1 + this.save.upgrades.counterSpeed * 0.22;
-    const appealMult = this.getAppealMultiplier();
-
-    for (let i = this.customers.length - 1; i >= 0; i--) {
-      const c = this.customers[i];
-      const pos = c.group.position;
-
-      if (c.state === 'TO_SHELF') {
-        const tx = c.targetStack.x + 1.05;
-        const tz = c.targetStack.z;
-        const dx = tx - pos.x;
-        const dz = tz - pos.z;
-        const dist = Math.hypot(dx, dz);
-
-        if (dist > 0.25) {
-          pos.x += (dx / dist) * c.speed * dt;
-          pos.z += (dz / dist) * c.speed * dt;
-          c.group.rotation.y = Math.atan2(dx, dz);
-          c.walkPhase += dt * 9;
-          c.rig.legL.rotation.x = Math.sin(c.walkPhase) * 0.45;
-          c.rig.legR.rotation.x = -Math.sin(c.walkPhase) * 0.45;
-        } else if (c.targetStack.count > 0) {
-          c.targetStack.count -= 1;
-          this.rebuildShelfVisual(c.targetStack);
-          c.itemProduct = c.targetStack.product;
-
-          const itemMesh = new THREE.Mesh(
-            new THREE.BoxGeometry(0.36, 0.28, 0.36),
-            new THREE.MeshStandardMaterial({ color: c.itemProduct.color, roughness: 0.45 })
-          );
-          c.rig.carryAnchor.add(itemMesh);
-
-          // ¿Hay mesa libre para sentarse y dejar propina extra?
-          const freeTable = this.tableSpots.find((t) => !t.occupiedBy);
-          if (freeTable && Math.random() < 0.65) {
-            freeTable.occupiedBy = c;
-            c.targetTable = freeTable;
-            c.tableTimer = 2.4;
-            c.hasTip = true;
-            c.state = 'TO_TABLE';
-          } else {
-            this.assignCustomerToCounter(c);
-          }
-        } else {
-          c.state = 'LEAVING';
-        }
-      } else if (c.state === 'TO_TABLE' && c.targetTable) {
-        const dx = c.targetTable.x - pos.x;
-        const dz = c.targetTable.z + 0.85 - pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.25) {
-          pos.x += (dx / dist) * c.speed * dt;
-          pos.z += (dz / dist) * c.speed * dt;
-          c.group.rotation.y = Math.atan2(dx, dz);
-        } else {
-          c.tableTimer -= dt;
-          if (c.tableTimer <= 0) {
-            c.targetTable.occupiedBy = null;
-            c.targetTable = null;
-            this.assignCustomerToCounter(c);
-          }
-        }
-      } else if (c.state === 'TO_COUNTER' && c.targetCounter) {
-        const tx = c.targetCounter.x;
-        const tz = c.targetCounter.z + 1.15;
-        const dx = tx - pos.x;
-        const dz = tz - pos.z;
-        const dist = Math.hypot(dx, dz);
-
-        if (dist > 0.25) {
-          pos.x += (dx / dist) * c.speed * dt;
-          pos.z += (dz / dist) * c.speed * dt;
-          c.group.rotation.y = Math.atan2(dx, dz);
-        } else {
-          c.state = 'WAITING_COUNTER';
-        }
-      } else if (c.state === 'WAITING_COUNTER' && c.targetCounter) {
-        // Regla obligatoria: requiere jugador o empleado atendiendo físicamente
-        if (this.isCounterStaffed(c.targetCounter)) {
-          c.targetCounter.serveProgress += dt * speedMult;
-          if (c.targetCounter.serveProgress >= 1.15) {
-            c.targetCounter.serveProgress = 0;
-            const basePrice = c.itemProduct ? c.itemProduct.price : 30;
-            const tip = c.hasTip ? 14 : 0;
-            const payout = Math.round((basePrice + tip) * appealMult);
-            this.spawnCashPile(payout, new THREE.Vector3(c.targetCounter.x, 0.09, c.targetCounter.z - 1.7));
-            this.audio.playSale();
-            c.state = 'LEAVING';
-          }
-        }
-      } else if (c.state === 'LEAVING') {
-        const dx = 0 - pos.x;
-        const dz = 9.2 - pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.3) {
-          pos.x += (dx / dist) * c.speed * dt;
-          pos.z += (dz / dist) * c.speed * dt;
-          c.group.rotation.y = Math.atan2(dx, dz);
-        } else {
-          this.scene.remove(c.group);
-          this.customers.splice(i, 1);
-        }
-      }
-    }
-  }
-
-  assignCustomerToCounter(customer) {
-    const unlockedCounters = this.counters.filter((c) => c.unlocked);
-    customer.targetCounter = unlockedCounters[Math.floor(Math.random() * unlockedCounters.length)];
-    customer.state = 'TO_COUNTER';
-  }
-
-  updateWorldTimers(dt) {
-    for (const box of this.warehouseBoxes) {
-      if (!box.available) {
-        box.respawnTimer -= dt;
-        if (box.respawnTimer <= 0) {
-          box.available = true;
-          box.mesh.visible = true;
-        }
-      }
-    }
-
-    // Balanceo suave de pilas en estanterías
-    const t = this.clock.elapsedTime;
-    for (const st of this.shelfStacks) {
-      st.itemsGroup.rotation.z = Math.sin(t * 2.4 + st.swayPhase) * 0.035;
-    }
-
-    // Generación de clientes
-    const stage = computeStage(this.save.totalEarned);
-    this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0) {
-      this.spawnCustomer();
-      this.spawnTimer = stage.baseDemandInterval;
-    }
-
-    // Autos amarillos en carretera
-    this.carTimer -= dt;
-    if (this.carTimer <= 0) {
-      this.spawnCar();
-      this.carTimer = 5.5;
-    }
-
-    for (let i = this.cars.length - 1; i >= 0; i--) {
-      const car = this.cars[i];
-      car.group.position.x += car.vx * dt;
-      car.group.position.z += car.vz * dt;
-      if (car.group.position.x < -22 || car.group.position.z > 34) {
-        this.scene.remove(car.group);
-        this.cars.splice(i, 1);
-      }
-    }
-  }
-
-  bindUI() {
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
-    window.addEventListener('keydown', (e) => {
-      this.keys.add(e.code);
-    });
-
-    window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-    });
-
     window.addEventListener(
       'wheel',
       (e) => {
-        this.cameraDistance = Math.max(18, Math.min(52, this.cameraDistance + e.deltaY * 0.015));
+        this.zoomLevel = THREE.MathUtils.clamp(this.zoomLevel + (e.deltaY > 0 ? 0.08 : -0.08), 0.65, 1.6);
       },
       { passive: true }
     );
 
     document.getElementById('btn-zoom-in').addEventListener('click', () => {
-      this.cameraDistance = Math.max(18, this.cameraDistance - 3.5);
+      this.zoomLevel = Math.max(0.65, this.zoomLevel - 0.14);
     });
-
     document.getElementById('btn-zoom-out').addEventListener('click', () => {
-      this.cameraDistance = Math.min(52, this.cameraDistance + 3.5);
+      this.zoomLevel = Math.min(1.6, this.zoomLevel + 0.14);
     });
 
-    document.getElementById('btn-mute').addEventListener('click', () => {
-      this.save.muted = !this.save.muted;
-      this.audio.setMuted(this.save.muted);
-      writeSave(this.save);
-      this.updateHUD();
+    const btnAudio = document.getElementById('btn-audio');
+    btnAudio.addEventListener('click', () => {
+      const muted = this.sound.toggleMute();
+      btnAudio.textContent = muted ? '🔇' : '🔊';
     });
 
+    const pauseOverlay = document.getElementById('pause-overlay');
+    document.getElementById('btn-pause').addEventListener('click', () => {
+      this.paused = true;
+      pauseOverlay.classList.remove('hidden');
+    });
+    document.getElementById('btn-resume').addEventListener('click', () => {
+      this.paused = false;
+      pauseOverlay.classList.add('hidden');
+    });
+
+    const resetOverlay = document.getElementById('reset-overlay');
     document.getElementById('btn-reset').addEventListener('click', () => {
-      if (window.confirm('¿Deseas reiniciar todo el progreso de SuperMart LEGO Tycoon 3D?')) {
-        localStorage.removeItem(SAVE_KEY);
-        window.location.reload();
-      }
+      this.paused = true;
+      resetOverlay.classList.remove('hidden');
+    });
+    document.getElementById('btn-cancel-reset').addEventListener('click', () => {
+      this.paused = false;
+      resetOverlay.classList.add('hidden');
+    });
+    document.getElementById('btn-confirm-reset').addEventListener('click', () => {
+      this.resetGame();
     });
 
     // Joystick táctil
     const zone = document.getElementById('joystick-zone');
-    const thumb = document.getElementById('joystick-thumb');
-    let pointerId = null;
-    const maxRadius = 34;
+    const base = document.getElementById('joystick-base');
+    const stick = document.getElementById('joystick-stick');
+    let dragging = false;
 
-    const resetJoystick = () => {
-      pointerId = null;
-      this.joystickVec.x = 0;
-      this.joystickVec.z = 0;
-      thumb.style.transform = 'translate(0px, 0px)';
+    const handleMove = (clientX, clientY) => {
+      const rect = base.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = rect.width * 0.42;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      stick.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.joyVec.set(dx / maxR, dy / maxR);
     };
 
     zone.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      pointerId = e.pointerId;
-      zone.setPointerCapture(pointerId);
+      dragging = true;
+      base.classList.add('active');
+      this.sound.ensureContext();
+      handleMove(e.clientX, e.clientY);
     });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      handleMove(e.clientX, e.clientY);
+    });
+    window.addEventListener('pointerup', () => {
+      if (!dragging) return;
+      dragging = false;
+      base.classList.remove('active');
+      stick.style.transform = 'translate(0px, 0px)';
+      this.joyVec.set(0, 0);
+    });
+  }
 
-    zone.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== pointerId) return;
-      const rect = zone.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      let dx = e.clientX - cx;
-      let dy = e.clientY - cy;
-      const dist = Math.hypot(dx, dy);
-      if (dist > maxRadius) {
-        dx = (dx / dist) * maxRadius;
-        dy = (dy / dist) * maxRadius;
+  spawnFloatingText(worldPos, text, color = '#16a34a') {
+    const vec = worldPos.clone();
+    vec.y += 2.2;
+    vec.project(this.camera);
+
+    const x = (vec.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-vec.y * 0.5 + 0.5) * window.innerHeight;
+
+    const el = document.createElement('div');
+    el.className = 'float-label';
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.style.color = color;
+    el.textContent = text;
+    document.getElementById('floating-texts').appendChild(el);
+    setTimeout(() => el.remove(), 1100);
+  }
+
+  spawnCelebrationBurst(pos, color = 0x22c55e) {
+    const geo = new THREE.SphereGeometry(0.11, 10, 8);
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.3 });
+    for (let i = 0; i < 16; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.copy(pos);
+      m.position.y += 0.35;
+      this.scene.add(m);
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 2 + Math.random() * 3.5;
+      this.particles.push({
+        mesh: m,
+        vel: new THREE.Vector3(Math.cos(angle) * spd, 3.8 + Math.random() * 3.5, Math.sin(angle) * spd),
+        life: 0.7
+      });
+    }
+  }
+
+  updateCarriedVisuals(entity) {
+    while (entity.carriedMeshes.length < entity.carriedBoxes.length) {
+      const idx = entity.carriedMeshes.length;
+      const lineId = entity.carriedBoxes[idx];
+      const boxMesh = createProductBoxMesh(lineId);
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      boxMesh.scale.setScalar(0.72);
+      boxMesh.position.set(col === 0 ? -0.16 : 0.16, row * 0.2, 0);
+      entity.fig.carryAnchor.add(boxMesh);
+      entity.carriedMeshes.push(boxMesh);
+    }
+    while (entity.carriedMeshes.length > entity.carriedBoxes.length) {
+      const m = entity.carriedMeshes.pop();
+      entity.fig.carryAnchor.remove(m);
+    }
+  }
+
+  clampWalkablePosition(pos) {
+    const hasEast = (this.state.levels.pad_exp_east || 0) > 0;
+    const minX = -8.3;
+    const maxX = hasEast ? 12.1 : 6.7;
+    const minZ = -8.2;
+    const maxZ = 10.2;
+
+    pos.x = THREE.MathUtils.clamp(pos.x, minX, maxX);
+    pos.z = THREE.MathUtils.clamp(pos.z, minZ, maxZ);
+
+    // Colisión suave con la cerca azul del almacén (x = -4.2, z entre -4.2 y 3.2)
+    if (pos.z > -4.0 && pos.z < 3.0 && Math.abs(pos.x - -4.2) < 0.42) {
+      pos.x = pos.x < -4.2 ? -4.62 : -3.78;
+    }
+
+    // Colisión con muro sur excepto la entrada amplia (x entre -2.7 y 0.2)
+    if (pos.z > 7.5 && pos.z < 8.45) {
+      const inDoor = pos.x > -2.7 && pos.x < 0.2;
+      if (!inDoor) {
+        pos.z = pos.z < 8.0 ? 7.5 : 8.45;
       }
-      thumb.style.transform = `translate(${dx}px, ${dy}px)`;
-      this.joystickVec.x = dx / maxRadius;
-      this.joystickVec.z = dy / maxRadius;
+    }
+  }
+
+  updatePlayer(dt) {
+    let ix = 0;
+    let iz = 0;
+    if (this.keys.KeyW || this.keys.ArrowUp) iz -= 1;
+    if (this.keys.KeyS || this.keys.ArrowDown) iz += 1;
+    if (this.keys.KeyA || this.keys.ArrowLeft) ix -= 1;
+    if (this.keys.KeyD || this.keys.ArrowRight) ix += 1;
+
+    if (Math.abs(this.joyVec.x) > 0.08 || Math.abs(this.joyVec.y) > 0.08) {
+      ix = this.joyVec.x;
+      iz = this.joyVec.y;
+    }
+
+    const input = new THREE.Vector2(ix, iz);
+    if (input.lengthSq() > 1) input.normalize();
+
+    const speed = this.getPlayerSpeed();
+    this.player.vel.x = THREE.MathUtils.lerp(this.player.vel.x, input.x * speed, 0.22);
+    this.player.vel.z = THREE.MathUtils.lerp(this.player.vel.z, input.y * speed, 0.22);
+
+    this.player.pos.x += this.player.vel.x * dt;
+    this.player.pos.z += this.player.vel.z * dt;
+    this.clampWalkablePosition(this.player.pos);
+
+    this.player.fig.mesh.position.copy(this.player.pos);
+
+    const speedMag = Math.hypot(this.player.vel.x, this.player.vel.z);
+    const isMoving = speedMag > 0.35;
+    if (isMoving) {
+      this.player.fig.mesh.rotation.y = Math.atan2(this.player.vel.x, this.player.vel.z);
+      this.sound.playStep();
+    }
+
+    animateCharacter(
+      this.player.fig,
+      dt,
+      isMoving,
+      this.player.carriedBoxes.length,
+      -this.player.vel.x * 0.025
+    );
+
+    // Recoger cajas en el almacén izquierdo
+    this.player.pickupCooldown = Math.max(0, this.player.pickupCooldown - dt);
+    this.player.dropCooldown = Math.max(0, this.player.dropCooldown - dt);
+
+    const maxCarry = this.getPlayerMaxCarry();
+    if (this.player.pickupCooldown <= 0 && this.player.carriedBoxes.length < maxCarry) {
+      for (const [lineId, shelfObj] of Object.entries(this.world.shelves)) {
+        if (!shelfObj.mesh.visible || this.shelfStock[lineId] <= 0) continue;
+        if (this.player.pos.distanceTo(shelfObj.mesh.position) < 2.0) {
+          this.shelfStock[lineId]--;
+          this.player.carriedBoxes.push(lineId);
+          this.updateCarriedVisuals(this.player);
+          this.player.pickupCooldown = 0.14;
+          this.sound.playPickup();
+          break;
+        }
+      }
+    }
+
+    // Depositar cajas en mostradores o auto-servicio
+    if (this.player.dropCooldown <= 0 && this.player.carriedBoxes.length > 0) {
+      for (const st of Object.values(this.stations)) {
+        if (!st.visual.mesh.visible || st.stock.length >= st.maxStock) continue;
+        if (this.player.pos.distanceTo(st.dropPos) < 1.95) {
+          st.stock.push(this.player.carriedBoxes.pop());
+          this.updateCarriedVisuals(this.player);
+          this.player.dropCooldown = 0.12;
+          this.sound.playDrop();
+          break;
+        }
+      }
+    }
+  }
+
+  /**
+   * Gestión de casillas en el suelo con retardo de 0.7 segundos y barra circular de progreso
+   * para evitar compras accidentales al correr cerca.
+   */
+  updateFloorPads(dt) {
+    let hoveredPad = null;
+    for (const padObj of this.padObjects) {
+      if (!padObj.mesh.visible) continue;
+      const dist = Math.hypot(this.player.pos.x - padObj.def.x, this.player.pos.z - padObj.def.z);
+      if (dist < 1.15) {
+        hoveredPad = padObj;
+        break;
+      }
+    }
+
+    const tooltip = document.getElementById('pad-tooltip');
+    const ringCircle = document.getElementById('tooltip-ring-progress');
+    const circumference = 113.1;
+
+    if (!hoveredPad) {
+      if (this.activePadId !== null) {
+        this.activePadId = null;
+        this.padStandTimer = 0;
+        this.refreshAllPads();
+      }
+      tooltip.classList.add('hidden');
+      return;
+    }
+
+    const { def } = hoveredPad;
+    if (this.activePadId !== def.id) {
+      this.activePadId = def.id;
+      this.padStandTimer = 0;
+    }
+
+    const lvl = this.state.levels[def.id] || 0;
+    const isMaxed = lvl >= def.maxLevel;
+    const cost = getPadCost(def, lvl);
+    const paid = this.state.padPaid[def.id] || 0;
+    const remaining = Math.max(0, cost - paid);
+
+    if (!isMaxed && this.state.money > 0) {
+      this.padStandTimer += dt;
+      if (this.padStandTimer < ACTIVATION_DELAY) {
+        this.sound.playChargeTick(this.padStandTimer / ACTIVATION_DELAY);
+      }
+    }
+
+    const readyToPay = this.padStandTimer >= ACTIVATION_DELAY;
+    const chargeRatio = Math.min(1, this.padStandTimer / ACTIVATION_DELAY);
+    const payRatio = cost > 0 ? paid / cost : 1;
+
+    // Actualizar tooltip compacto con progreso circular
+    const catStyle = PAD_CATEGORY_STYLES[def.category] || PAD_CATEGORY_STYLES.player;
+    tooltip.classList.remove('hidden');
+    tooltip.style.borderColor = isMaxed ? '#cbd5e1' : catStyle.border;
+
+    const badge = document.getElementById('tooltip-category');
+    badge.textContent = catStyle.label;
+    badge.style.background = catStyle.pillBg;
+    badge.style.color = catStyle.pillText;
+
+    document.getElementById('tooltip-title').textContent = def.title;
+    document.getElementById('tooltip-desc').textContent = def.describe(lvl);
+    document.getElementById('tooltip-cost').textContent = isMaxed
+      ? 'MÁXIMO'
+      : `$${remaining.toLocaleString('es-MX')}`;
+
+    const statusEl = document.getElementById('tooltip-status');
+    if (isMaxed) {
+      statusEl.textContent = 'Completado';
+    } else if (!readyToPay) {
+      const leftSec = Math.max(0, ACTIVATION_DELAY - this.padStandTimer).toFixed(1);
+      statusEl.textContent = `Activando en ${leftSec}s...`;
+    } else {
+      statusEl.textContent = 'Comprando...';
+    }
+
+    const displayRatio = isMaxed ? 1 : readyToPay ? Math.max(0.05, payRatio) : chargeRatio;
+    ringCircle.style.strokeDashoffset = `${circumference * (1 - displayRatio)}`;
+    ringCircle.style.stroke = readyToPay ? '#16a34a' : catStyle.ring;
+
+    // Transferir dinero solo después de cumplir los 0.7 segundos parado encima
+    if (readyToPay && !isMaxed && this.state.money > 0) {
+      const payRate = Math.max(70, cost * 1.25);
+      const stepPay = Math.min(remaining, this.state.money, Math.ceil(payRate * dt));
+
+      if (stepPay > 0) {
+        this.state.money -= stepPay;
+        this.state.totalInvested += stepPay;
+        this.state.padPaid[def.id] = paid + stepPay;
+        this.sound.playPayTick(this.state.padPaid[def.id] / cost);
+
+        if (this.state.padPaid[def.id] >= cost) {
+          this.state.padPaid[def.id] = 0;
+          this.state.levels[def.id] = lvl + 1;
+          this.padStandTimer = 0;
+          this.sound.playUnlock();
+          this.spawnCelebrationBurst(new THREE.Vector3(def.x, 0.2, def.z), 0x22c55e);
+          this.spawnFloatingText(new THREE.Vector3(def.x, 0.5, def.z), `¡${def.title}!`, '#2563eb');
+
+          this.world.syncVisualState(this.state.levels);
+          this.syncStaffEntities();
+          this.checkStageProgression();
+          this.saveState();
+        }
+      }
+    }
+
+    this.refreshAllPads();
+  }
+
+  checkStageProgression() {
+    const nextStage = this.computeStage();
+    if (nextStage.id > this.currentStage.id) {
+      this.currentStage = nextStage;
+      this.sound.playStageUp();
+
+      const banner = document.getElementById('stage-banner');
+      document.getElementById('banner-stage-name').textContent = nextStage.name;
+      banner.classList.remove('hidden');
+      setTimeout(() => banner.classList.add('hidden'), 3600);
+    }
+  }
+
+  updateShelvesAndStock(dt) {
+    const levelsMap = {
+      grocery: 1,
+      fruits: this.state.levels.pad_prod_fruits || 0,
+      dairy: this.state.levels.pad_prod_dairy || 0,
+      meat: this.state.levels.pad_prod_meat || 0,
+      bakery: this.state.levels.pad_prod_bakery || 0
+    };
+
+    for (const [lineId, lvl] of Object.entries(levelsMap)) {
+      const shelfObj = this.world.shelves[lineId];
+      if (lvl <= 0) continue;
+
+      const interval = Math.max(0.85, 2.25 - lvl * 0.2);
+      this.shelfTimers[lineId] += dt;
+      if (this.shelfTimers[lineId] >= interval && this.shelfStock[lineId] < 8) {
+        this.shelfTimers[lineId] = 0;
+        this.shelfStock[lineId]++;
+      }
+
+      shelfObj.boxSlots.forEach((b, i) => {
+        b.visible = i < this.shelfStock[lineId];
+      });
+    }
+
+    Object.values(this.stations).forEach((st) => {
+      st.visual.stockMeshes.forEach((boxMesh, i) => {
+        if (i < st.stock.length) {
+          boxMesh.visible = true;
+          const line = PRODUCT_LINES[st.stock[i]] || PRODUCT_LINES.grocery;
+          boxMesh.children[0].material.color.setHex(line.color);
+        } else {
+          boxMesh.visible = false;
+        }
+      });
+    });
+  }
+
+  getLineUnitPrice(lineId) {
+    const info = PRODUCT_LINES[lineId] || PRODUCT_LINES.grocery;
+    const keyMap = {
+      grocery: null,
+      fruits: 'pad_prod_fruits',
+      dairy: 'pad_prod_dairy',
+      meat: 'pad_prod_meat',
+      bakery: 'pad_prod_bakery'
+    };
+    const key = keyMap[lineId];
+    const lvl = key ? this.state.levels[key] || 1 : 1;
+    const mult = 1 + (lvl - 1) * 0.3;
+    return Math.round(info.basePrice * mult * this.getAttractivenessMultiplier());
+  }
+
+  spawnCashPile(pos, amount) {
+    const mesh = createCashStackMesh();
+    mesh.position.set(
+      pos.x + (Math.random() - 0.5) * 0.55,
+      0.07,
+      pos.z + (Math.random() - 0.5) * 0.55
+    );
+    this.scene.add(mesh);
+    this.cashPiles.push({ mesh, amount, bobPhase: Math.random() * Math.PI * 2 });
+  }
+
+  updateCashPiles(dt) {
+    for (let i = this.cashPiles.length - 1; i >= 0; i--) {
+      const pile = this.cashPiles[i];
+      pile.bobPhase += dt * 4;
+      pile.mesh.position.y = 0.08 + Math.sin(pile.bobPhase) * 0.035;
+      pile.mesh.rotation.y += dt * 1.1;
+
+      const dist = Math.hypot(
+        this.player.pos.x - pile.mesh.position.x,
+        this.player.pos.z - pile.mesh.position.z
+      );
+      if (dist < 2.2) {
+        pile.mesh.position.lerp(this.player.pos, 0.25);
+        if (dist < 0.95) {
+          this.state.money += pile.amount;
+          this.sound.playCoin();
+          this.spawnFloatingText(this.player.pos, `+$${pile.amount.toLocaleString('es-MX')}`, '#16a34a');
+          this.scene.remove(pile.mesh);
+          this.cashPiles.splice(i, 1);
+          this.refreshAllPads();
+        }
+      }
+    }
+  }
+
+  getStationAttendance(st) {
+    if (this.player.pos.distanceTo(st.servicePos) < 1.35) {
+      return { attended: true, speedMult: 1.2 };
+    }
+    const staff = this.staffEntities.find((s) => s.station === st.id);
+    if (staff && staff.pos.distanceTo(st.servicePos) < 1.1) {
+      const lvl = this.state.levels[staff.id] || 1;
+      return { attended: true, speedMult: 0.9 + lvl * 0.22 };
+    }
+    return { attended: false, speedMult: 0 };
+  }
+
+  updateStationsAndSales(dt) {
+    ['counter1', 'counter2'].forEach((key) => {
+      const st = this.stations[key];
+      if (!st.visual.mesh.visible) return;
+
+      const att = this.getStationAttendance(st);
+      st.visual.serviceRing.material.color.setHex(att.attended ? 0x22c55e : 0xf59e0b);
+      st.visual.statusLabel.setStatus(att.attended ? 'ATENDIENDO' : 'SIN CAJERO', att.attended);
+
+      if (st.queue.length === 0) {
+        st.serveProgress = 0;
+        return;
+      }
+
+      const lead = st.queue[0];
+      lead.orderBubble.sprite.visible = true;
+      lead.orderBubble.setCount(lead.itemsNeeded);
+
+      const atFront = lead.pos.distanceTo(st.queueOrigin) < 0.42;
+      if (!atFront || !att.attended || st.stock.length === 0) return;
+
+      st.serveProgress += dt * att.speedMult;
+      if (st.serveProgress >= 1.05) {
+        st.serveProgress = 0;
+        const soldLine = st.stock.pop();
+        lead.earnedTotal += this.getLineUnitPrice(soldLine);
+        lead.itemsNeeded--;
+        lead.orderBubble.setCount(lead.itemsNeeded);
+
+        if (lead.itemsNeeded <= 0) {
+          lead.orderBubble.sprite.visible = false;
+          this.spawnCashPile(st.cashPos, lead.earnedTotal);
+          st.queue.shift();
+          this.routeCustomerAfterPurchase(lead);
+        }
+      }
     });
 
-    zone.addEventListener('pointerup', resetJoystick);
-    zone.addEventListener('pointercancel', resetJoystick);
+    // Ventanilla de Auto-Servicio
+    const drive = this.stations.drive1;
+    const driveAtt = this.getStationAttendance(drive);
+    drive.visual.serviceRing.material.color.setHex(driveAtt.attended ? 0x22c55e : 0xf59e0b);
+    drive.visual.statusLabel.setStatus(driveAtt.attended ? 'ATENDIENDO' : 'SIN CAJERO', driveAtt.attended);
+
+    if (drive.car && drive.car.state === 'waiting') {
+      drive.car.orderBubble.sprite.visible = true;
+      drive.car.orderBubble.setCount(drive.car.itemsNeeded);
+
+      if (driveAtt.attended && drive.stock.length > 0) {
+        drive.serveProgress += dt * driveAtt.speedMult;
+        if (drive.serveProgress >= 1.1) {
+          drive.serveProgress = 0;
+          const soldLine = drive.stock.pop();
+          drive.car.earnedTotal += Math.round(this.getLineUnitPrice(soldLine) * 1.15);
+          drive.car.itemsNeeded--;
+          drive.car.orderBubble.setCount(drive.car.itemsNeeded);
+
+          if (drive.car.itemsNeeded <= 0) {
+            drive.car.orderBubble.sprite.visible = false;
+            this.spawnCashPile(drive.cashPos, drive.car.earnedTotal);
+            drive.car.state = 'leaving';
+            drive.car = null;
+          }
+        }
+      }
+    }
+  }
+
+  routeCustomerAfterPurchase(customer) {
+    const freeTables = this.world.tables.filter((t) => t.mesh.visible && !t.occupant);
+    if (freeTables.length > 0 && Math.random() < 0.6) {
+      const chosen = freeTables[Math.floor(Math.random() * freeTables.length)];
+      chosen.occupant = customer;
+      customer.targetTable = chosen;
+      customer.state = 'to_table';
+      customer.sitTimer = 4.2;
+    } else {
+      customer.state = 'leaving';
+    }
+  }
+
+  updateStaffAI(dt) {
+    this.staffEntities.forEach((stf) => {
+      const lvl = this.state.levels[stf.id] || 1;
+      const moveSpeed = 4.6 + lvl * 0.45;
+
+      if (stf.role === 'cashier' || stf.role === 'drive') {
+        const station = this.stations[stf.station];
+        const dist = stf.pos.distanceTo(station.servicePos);
+        if (dist > 0.14) {
+          const dir = station.servicePos.clone().sub(stf.pos).normalize();
+          stf.pos.addScaledVector(dir, moveSpeed * dt);
+          stf.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+          animateCharacter(stf.fig, dt, true, 0, 0);
+        } else {
+          stf.fig.mesh.rotation.y = stf.role === 'drive' ? -Math.PI / 4 : 0;
+          animateCharacter(stf.fig, dt, false, 0, 0);
+        }
+        stf.fig.mesh.position.copy(stf.pos);
+        return;
+      }
+
+      // Reponedores automáticos
+      const cap = 3 + lvl * 2;
+      if (stf.carriedBoxes.length === 0) {
+        let bestLine = null;
+        let bestCount = 0;
+        for (const [lineId, count] of Object.entries(this.shelfStock)) {
+          if (count > bestCount) {
+            bestCount = count;
+            bestLine = lineId;
+          }
+        }
+        if (bestLine) {
+          const targetPos = this.world.shelves[bestLine].mesh.position.clone();
+          targetPos.x += 1.25;
+          const dist = stf.pos.distanceTo(targetPos);
+          if (dist > 0.5) {
+            const dir = targetPos.sub(stf.pos).normalize();
+            stf.pos.addScaledVector(dir, moveSpeed * dt);
+            stf.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+            animateCharacter(stf.fig, dt, true, 0, 0);
+          } else {
+            while (this.shelfStock[bestLine] > 0 && stf.carriedBoxes.length < cap) {
+              this.shelfStock[bestLine]--;
+              stf.carriedBoxes.push(bestLine);
+            }
+            this.updateCarriedVisuals(stf);
+          }
+        } else {
+          animateCharacter(stf.fig, dt, false, 0, 0);
+        }
+      } else {
+        const activeStations = Object.values(this.stations).filter(
+          (s) => s.visual.mesh.visible && s.stock.length < s.maxStock
+        );
+        activeStations.sort((a, b) => a.stock.length - b.stock.length);
+        const target = activeStations[0];
+        if (target) {
+          const dist = stf.pos.distanceTo(target.dropPos);
+          if (dist > 0.6) {
+            const dir = target.dropPos.clone().sub(stf.pos).normalize();
+            stf.pos.addScaledVector(dir, moveSpeed * dt);
+            stf.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+            animateCharacter(stf.fig, dt, true, stf.carriedBoxes.length, 0);
+          } else {
+            while (stf.carriedBoxes.length > 0 && target.stock.length < target.maxStock) {
+              target.stock.push(stf.carriedBoxes.pop());
+            }
+            this.updateCarriedVisuals(stf);
+          }
+        }
+      }
+      stf.fig.mesh.position.copy(stf.pos);
+    });
+  }
+
+  spawnCustomer() {
+    const activeCounters = ['counter1', 'counter2']
+      .map((k) => this.stations[k])
+      .filter((s) => s.visual.mesh.visible && s.queue.length < 4);
+    if (activeCounters.length === 0) return;
+
+    activeCounters.sort((a, b) => a.queue.length - b.queue.length);
+    const chosenCounter = activeCounters[0];
+
+    const shirts = [0xf43f5e, 0x8b5cf6, 0x06b6d4, 0xf97316, 0xec4899, 0x10b981];
+    const fig = createCasualLegoCharacter({
+      role: 'customer',
+      shirtColor: shirts[Math.floor(Math.random() * shirts.length)],
+      pantsColor: 0x475569
+    });
+
+    const orderBubble = createOrderBubbleSprite();
+    orderBubble.sprite.position.set(0, 2.55, 0);
+    orderBubble.sprite.visible = false;
+    fig.mesh.add(orderBubble.sprite);
+
+    const spawnPos = new THREE.Vector3(-1.25 + (Math.random() - 0.5) * 1.1, 0, 11.2);
+    fig.mesh.position.copy(spawnPos);
+    this.scene.add(fig.mesh);
+
+    const attract = this.getAttractivenessMultiplier();
+    const maxItems = attract > 1.75 ? 4 : attract > 1.3 ? 3 : 2;
+    const itemsNeeded = 1 + Math.floor(Math.random() * maxItems);
+
+    const customer = {
+      fig,
+      orderBubble,
+      pos: spawnPos,
+      counter: chosenCounter,
+      state: 'entering',
+      itemsNeeded,
+      earnedTotal: 0,
+      targetTable: null,
+      sitTimer: 0
+    };
+    chosenCounter.queue.push(customer);
+    this.customers.push(customer);
+  }
+
+  updateCustomers(dt) {
+    const attract = this.getAttractivenessMultiplier();
+    const spawnInterval = Math.max(1.6, 4.3 / attract);
+    this.customerSpawnTimer -= dt;
+    if (this.customerSpawnTimer <= 0) {
+      this.customerSpawnTimer = spawnInterval;
+      this.spawnCustomer();
+    }
+
+    for (let i = this.customers.length - 1; i >= 0; i--) {
+      const c = this.customers[i];
+      const speed = 3.8;
+
+      if (c.state === 'entering') {
+        const doorPos = new THREE.Vector3(-1.25, 0, 7.2);
+        if (c.pos.distanceTo(doorPos) > 0.4) {
+          const dir = doorPos.sub(c.pos).normalize();
+          c.pos.addScaledVector(dir, speed * dt);
+          c.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+          animateCharacter(c.fig, dt, true, 0, 0);
+        } else {
+          c.state = 'queuing';
+        }
+      } else if (c.state === 'queuing') {
+        const idx = c.counter.queue.indexOf(c);
+        const slotPos = c.counter.queueOrigin
+          .clone()
+          .addScaledVector(c.counter.queueStep, Math.max(0, idx));
+        const dist = c.pos.distanceTo(slotPos);
+        if (dist > 0.18) {
+          const dir = slotPos.sub(c.pos).normalize();
+          c.pos.addScaledVector(dir, speed * dt);
+          c.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+          animateCharacter(c.fig, dt, true, 0, 0);
+        } else {
+          c.fig.mesh.rotation.y = Math.PI;
+          animateCharacter(c.fig, dt, false, 0, 0);
+        }
+      } else if (c.state === 'to_table') {
+        const seatPos = c.targetTable.pos.clone().add(new THREE.Vector3(-1.02, 0, 0));
+        if (c.pos.distanceTo(seatPos) > 0.32) {
+          const dir = seatPos.sub(c.pos).normalize();
+          c.pos.addScaledVector(dir, speed * dt);
+          c.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+          animateCharacter(c.fig, dt, true, 0, 0);
+        } else {
+          c.state = 'sitting';
+          c.fig.mesh.rotation.y = Math.PI / 2;
+        }
+      } else if (c.state === 'sitting') {
+        animateCharacter(c.fig, dt, false, 0, 0);
+        c.sitTimer -= dt;
+        if (c.sitTimer <= 0) {
+          const tip = Math.round((28 + c.earnedTotal * 0.35) * this.getAttractivenessMultiplier());
+          this.spawnCashPile(c.targetTable.pos.clone().add(new THREE.Vector3(0, 0.78, 0)), tip);
+          c.targetTable.occupant = null;
+          c.state = 'leaving';
+        }
+      } else if (c.state === 'leaving') {
+        const exitPos = new THREE.Vector3(-1.25, 0, 11.8);
+        const dir = exitPos.clone().sub(c.pos).normalize();
+        c.pos.addScaledVector(dir, speed * dt);
+        c.fig.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+        animateCharacter(c.fig, dt, true, 0, 0);
+
+        if (c.pos.z > 11.2) {
+          this.scene.remove(c.fig.mesh);
+          this.customers.splice(i, 1);
+          continue;
+        }
+      }
+
+      c.fig.mesh.position.copy(c.pos);
+    }
+  }
+
+  spawnDiagonalCar() {
+    const drive = this.stations.drive1;
+    if (drive.car) return;
+
+    // Autos amarillos redondeados (con variantes cálidas ocasionales)
+    const palette = [0xfacc15, 0xfde047, 0xfbbf24, 0xfacc15];
+    const carObj = createRoundedYellowCar(palette[Math.floor(Math.random() * palette.length)]);
+
+    const orderBubble = createOrderBubbleSprite();
+    orderBubble.sprite.position.set(0, 2.25, 0);
+    orderBubble.sprite.visible = false;
+    carObj.mesh.add(orderBubble.sprite);
+
+    // Trayectoria diagonal inferior derecha: entra desde arriba-derecha hacia abajo-izquierda
+    const diagDir = new THREE.Vector3(-1, 0, 1).normalize();
+    const stopPos = drive.carStopPos.clone();
+    const startPos = stopPos.clone().addScaledVector(diagDir, -18);
+    const endPos = stopPos.clone().addScaledVector(diagDir, 22);
+
+    carObj.mesh.position.copy(startPos);
+    carObj.mesh.rotation.y = Math.atan2(diagDir.x, diagDir.z);
+    this.scene.add(carObj.mesh);
+
+    const carEntity = {
+      ...carObj,
+      orderBubble,
+      pos: startPos,
+      stopPos,
+      endPos,
+      diagDir,
+      state: 'approaching',
+      itemsNeeded: 2 + Math.floor(Math.random() * 2),
+      earnedTotal: 0
+    };
+    drive.car = carEntity;
+    this.cars.push(carEntity);
+  }
+
+  updateCars(dt) {
+    const attract = this.getAttractivenessMultiplier();
+    this.carSpawnTimer -= dt;
+    if (this.carSpawnTimer <= 0) {
+      this.carSpawnTimer = Math.max(3.6, 8.2 / attract);
+      this.spawnDiagonalCar();
+    }
+
+    for (let i = this.cars.length - 1; i >= 0; i--) {
+      const car = this.cars[i];
+      if (car.state === 'approaching') {
+        const dist = car.pos.distanceTo(car.stopPos);
+        if (dist > 0.16) {
+          const spd = Math.min(8.5, Math.max(2.4, dist * 2.0));
+          car.pos.addScaledVector(car.diagDir, spd * dt);
+          car.wheels.forEach((w) => (w.rotation.x += spd * dt * 2.6));
+        } else {
+          car.state = 'waiting';
+          this.sound.playCarChime();
+        }
+      } else if (car.state === 'leaving') {
+        const spd = 10.0;
+        car.pos.addScaledVector(car.diagDir, spd * dt);
+        car.wheels.forEach((w) => (w.rotation.x += spd * dt * 2.6));
+        if (car.pos.distanceTo(car.endPos) < 0.8) {
+          this.scene.remove(car.mesh);
+          this.cars.splice(i, 1);
+          continue;
+        }
+      }
+      car.mesh.position.copy(car.pos);
+    }
+  }
+
+  updateParticles(dt) {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      p.vel.y -= 13 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      if (p.life <= 0) {
+        this.scene.remove(p.mesh);
+        this.particles.splice(i, 1);
+      }
+    }
+  }
+
+  updateCamera() {
+    const offset = new THREE.Vector3(11.0 * this.zoomLevel, 14.0 * this.zoomLevel, 13.0 * this.zoomLevel);
+    const targetCamPos = this.player.pos.clone().add(offset);
+    this.camera.position.lerp(targetCamPos, 0.12);
+    this.camera.lookAt(this.player.pos.x, 0.5, this.player.pos.z - 0.4);
+  }
+
+  updateHUD() {
+    document.getElementById('hud-money').textContent = `$${this.state.money.toLocaleString('es-MX')}`;
+    document.getElementById('hud-carry').textContent = `${this.player.carriedBoxes.length} / ${this.getPlayerMaxCarry()}`;
+    document.getElementById('hud-staff').textContent = `${this.getActiveStaffCount()} / 5`;
+
+    const attractPct = Math.round(this.getAttractivenessMultiplier() * 100);
+    document.getElementById('hud-attract').textContent = `${attractPct}%`;
+
+    const stage = this.currentStage;
+    const nextIdx = BUSINESS_STAGES.findIndex((s) => s.id === stage.id) + 1;
+    const nextStage = BUSINESS_STAGES[nextIdx];
+
+    document.getElementById('hud-stage-title').textContent = stage.name;
+    if (!nextStage) {
+      document.getElementById('hud-stage-pct').textContent = '100%';
+      document.getElementById('hud-stage-fill').style.width = '100%';
+    } else {
+      const span = nextStage.minInvested - stage.minInvested;
+      const done = Math.max(0, this.state.totalInvested - stage.minInvested);
+      const pct = Math.min(100, Math.round((done / span) * 100));
+      document.getElementById('hud-stage-pct').textContent = `${pct}%`;
+      document.getElementById('hud-stage-fill').style.width = `${pct}%`;
+    }
   }
 
   animate() {
     requestAnimationFrame(this.animate);
-    const dt = Math.min(0.05, this.clock.getDelta());
+    const dt = Math.min(this.clock.getDelta(), 0.05);
 
-    this.updatePlayer(dt);
-    this.updateStaff(dt);
-    this.updateCustomers(dt);
-    this.updateWorldTimers(dt);
-    this.updateCameraPosition();
+    if (!this.paused) {
+      this.updatePlayer(dt);
+      this.updateFloorPads(dt);
+      this.updateShelvesAndStock(dt);
+      this.updateStaffAI(dt);
+      this.updateCustomers(dt);
+      this.updateCars(dt);
+      this.updateStationsAndSales(dt);
+      this.updateCashPiles(dt);
+      this.updateParticles(dt);
+      this.updateCamera();
+      this.updateHUD();
+
+      this.autoSaveTimer += dt;
+      if (this.autoSaveTimer >= 4.0) {
+        this.autoSaveTimer = 0;
+        this.saveState();
+      }
+    }
 
     this.renderer.render(this.scene, this.camera);
   }
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  new SuperMartGame();
+  new SuperMartTycoonGame();
 });
